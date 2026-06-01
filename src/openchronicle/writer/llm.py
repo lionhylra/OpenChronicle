@@ -14,6 +14,18 @@ from ..logger import get
 logger = get("openchronicle.writer")
 
 
+def _base_litellm_kwargs(model_cfg) -> dict[str, Any]:
+    kwargs: dict[str, Any] = {"model": model_cfg.model}
+    if model_cfg.base_url:
+        kwargs["api_base"] = model_cfg.base_url
+    api_key = resolve_api_key(model_cfg)
+    if api_key:
+        kwargs["api_key"] = api_key
+    if model_cfg.extra_headers:
+        kwargs["extra_headers"] = dict(model_cfg.extra_headers)
+    return kwargs
+
+
 @dataclass
 class PingResult:
     stage: str
@@ -42,15 +54,8 @@ def call_llm(
     import litellm  # imported lazily to keep CLI startup fast
 
     model_cfg = cfg.model_for(stage)
-    kwargs: dict[str, Any] = {
-        "model": model_cfg.model,
-        "messages": messages,
-    }
-    if model_cfg.base_url:
-        kwargs["api_base"] = model_cfg.base_url
-    api_key = resolve_api_key(model_cfg)
-    if api_key:
-        kwargs["api_key"] = api_key
+    kwargs = _base_litellm_kwargs(model_cfg)
+    kwargs["messages"] = messages
     if tools:
         kwargs["tools"] = tools
         kwargs["tool_choice"] = "auto"
@@ -115,17 +120,10 @@ def ping_stage(cfg: Config, stage: str, *, timeout: float = 5.0) -> PingResult:
             latency_ms=None, error=f"ImportError: {exc}",
         )
 
-    kwargs: dict[str, Any] = {
-        "model": model_cfg.model,
-        "messages": [{"role": "user", "content": "Reply with 'ok'."}],
-        "max_tokens": 4,
-        "timeout": timeout,
-    }
-    if model_cfg.base_url:
-        kwargs["api_base"] = model_cfg.base_url
-    api_key = resolve_api_key(model_cfg)
-    if api_key:
-        kwargs["api_key"] = api_key
+    kwargs = _base_litellm_kwargs(model_cfg)
+    kwargs["messages"] = [{"role": "user", "content": "Reply with 'ok'."}]
+    kwargs["max_tokens"] = 4
+    kwargs["timeout"] = timeout
 
     start = time.monotonic()
     try:

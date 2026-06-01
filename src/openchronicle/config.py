@@ -18,6 +18,7 @@ class ModelConfig:
     api_key: str = ""
     api_key_env: str = "OPENAI_API_KEY"
     max_tokens: int | None = None
+    extra_headers: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass
@@ -169,7 +170,10 @@ def _build_models(raw: dict) -> dict[str, ModelConfig]:
             continue
         data = _as_dict(section)
         allowed = {k: v for k, v in data.items() if k in ModelConfig.__dataclass_fields__}
-        models[name] = ModelConfig(**{**default.__dict__, **allowed})
+        merged = {**default.__dict__, **allowed}
+        if "extra_headers" not in allowed:
+            merged["extra_headers"] = dict(default.extra_headers)
+        models[name] = ModelConfig(**merged)
     return models
 
 
@@ -207,6 +211,7 @@ model = "gpt-5.4-nano"
 api_key_env = "OPENAI_API_KEY"
 # base_url = ""
 # api_key = ""          # overrides api_key_env if set
+# extra_headers = {"X-Custom-Header" = "value"}  # forwarded to every litellm call
 
 [models.compact]
 # Accuracy-sensitive — match or exceed the default.

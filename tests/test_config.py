@@ -49,3 +49,66 @@ def test_api_key_precedence(tmp_path: Path, monkeypatch) -> None:
     assert config.resolve_api_key(cfg) == "direct"
     cfg2 = config.ModelConfig(api_key="", api_key_env="ENV_KEY")
     assert config.resolve_api_key(cfg2) == "from-env"
+
+
+def test_extra_headers_loaded_from_toml(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        """
+[models.default]
+model = "gpt-5.4-nano"
+
+[models.default.extra_headers]
+X-Custom-Header = "my-value"
+"""
+    )
+    cfg = config.load(path)
+    default = cfg.model_for("default")
+    assert default.extra_headers == {"X-Custom-Header": "my-value"}
+
+
+def test_extra_headers_inherited_by_stage(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        """
+[models.default]
+model = "gpt-5.4-nano"
+
+[models.default.extra_headers]
+X-Shared = "shared"
+
+[models.reducer]
+model = "claude-haiku-4-5"
+"""
+    )
+    cfg = config.load(path)
+    reducer = cfg.model_for("reducer")
+    assert reducer.extra_headers == {"X-Shared": "shared"}
+
+
+def test_extra_headers_stage_override(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        """
+[models.default]
+model = "gpt-5.4-nano"
+
+[models.default.extra_headers]
+X-Shared = "shared"
+
+[models.classifier]
+model = "claude-haiku-4-5"
+
+[models.classifier.extra_headers]
+X-Shared = "overridden"
+X-Extra = "extra"
+"""
+    )
+    cfg = config.load(path)
+    classifier = cfg.model_for("classifier")
+    assert classifier.extra_headers == {"X-Shared": "overridden", "X-Extra": "extra"}
+
+
+def test_extra_headers_defaults_to_empty(tmp_path: Path) -> None:
+    cfg = config.load(tmp_path / "missing.toml")
+    assert cfg.model_for("default").extra_headers == {}

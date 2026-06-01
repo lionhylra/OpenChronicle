@@ -123,3 +123,93 @@ def test_ping_stage_truncates_long_error_message(monkeypatch: pytest.MonkeyPatch
     assert res.ok is False
     assert res.error is not None
     assert len(res.error) <= 80
+
+
+def test_ping_stage_forwards_extra_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """extra_headers from ModelConfig are forwarded to litellm.completion."""
+    monkeypatch.delenv("OPENCHRONICLE_LLM_MOCK", raising=False)
+    import litellm
+
+    calls: list[dict] = []
+
+    def fake_completion(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    cfg = Config(
+        models={
+            "default": ModelConfig(
+                model="gpt-5.4-nano",
+                api_key="sk-test",
+                extra_headers={"X-Custom": "val"},
+            )
+        }
+    )
+
+    llm_mod.ping_stage(cfg, "default")
+
+    assert calls[0].get("extra_headers") == {"X-Custom": "val"}
+
+
+def test_ping_stage_omits_extra_headers_when_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """extra_headers not included in litellm call when config dict is empty."""
+    monkeypatch.delenv("OPENCHRONICLE_LLM_MOCK", raising=False)
+    import litellm
+
+    calls: list[dict] = []
+
+    def fake_completion(**kwargs):
+        calls.append(kwargs)
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    cfg = _cfg_with_model()
+
+    llm_mod.ping_stage(cfg, "default")
+
+    assert "extra_headers" not in calls[0]
+
+
+def test_call_llm_forwards_extra_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """call_llm passes extra_headers to litellm when set."""
+    monkeypatch.delenv("OPENCHRONICLE_LLM_MOCK", raising=False)
+    import litellm
+
+    calls: list[dict] = []
+
+    def fake_completion(**kwargs):
+        calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    cfg = Config(
+        models={
+            "default": ModelConfig(
+                model="gpt-5.4-nano",
+                api_key="sk-test",
+                extra_headers={"X-Trace-Id": "abc123"},
+            )
+        }
+    )
+
+    llm_mod.call_llm(cfg, "default", messages=[{"role": "user", "content": "hi"}])
+
+    assert calls[0].get("extra_headers") == {"X-Trace-Id": "abc123"}
+
+
+def test_call_llm_omits_extra_headers_when_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+    """call_llm does not include extra_headers key when config dict is empty."""
+    monkeypatch.delenv("OPENCHRONICLE_LLM_MOCK", raising=False)
+    import litellm
+
+    calls: list[dict] = []
+
+    def fake_completion(**kwargs):
+        calls.append(kwargs)
+        return object()
+
+    monkeypatch.setattr(litellm, "completion", fake_completion)
+    cfg = _cfg_with_model()
+
+    llm_mod.call_llm(cfg, "default", messages=[{"role": "user", "content": "hi"}])
+
+    assert "extra_headers" not in calls[0]
