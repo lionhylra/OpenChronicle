@@ -13,6 +13,7 @@ UV_BIN=""
 OPENCHRONICLE_BIN=""
 INSTALL_BIN_DIR=""
 PYTHON_TARGET=""
+AGENT_APP=""
 
 log() {
   printf '[openchronicle-install] %s\n' "$*"
@@ -218,6 +219,13 @@ print(f"watcher={watcher}")
 PY
 }
 
+build_agent_app() {
+  log "building OpenChronicle.app (stable Accessibility identity)"
+  bash "${ROOT_DIR}/resources/build-openchronicle-agent.sh" "${INSTALL_HOME}" \
+    || die "failed to build OpenChronicle.app"
+  AGENT_APP="${INSTALL_HOME}/OpenChronicle.app"
+}
+
 choose_install_bin_dir() {
   if [[ -n "${BIN_DIR_OVERRIDE}" ]]; then
     mkdir -p "${BIN_DIR_OVERRIDE}"
@@ -328,14 +336,19 @@ OpenChronicle installed successfully.
 Install root : ${INSTALL_HOME}
 Virtualenv   : ${VENV_DIR}
 CLI shim     : ${INSTALL_BIN_DIR}/openchronicle
+Agent app    : ${AGENT_APP}
 
 Next steps:
-  1. Grant Accessibility permission to your terminal:
-     System Settings -> Privacy & Security -> Accessibility
+  1. Grant Accessibility permission, in System Settings -> Privacy & Security
+     -> Accessibility. Which entry you add depends on how you run the daemon,
+     because macOS grants it to whatever sits at the top of the process tree:
+       - from a terminal: add your terminal app
+       - at login via a LaunchAgent: add ${AGENT_APP}
+     Do not grant Python itself. See docs/troubleshooting.md.
   2. Start the daemon:
      openchronicle start
   3. Check status:
-     openchronicle status
+     openchronicle status   (the Accessibility row should read "ok")
 EOF
 
   case ":${PATH}:" in
@@ -358,6 +371,7 @@ main() {
   [[ -n "${PYTHON_TARGET}" ]] || die "failed to determine a Python target"
   install_package "${PYTHON_TARGET}"
   compile_bundled_binaries
+  build_agent_app
   install_shim
   verify_install
   inject_detected_clients
