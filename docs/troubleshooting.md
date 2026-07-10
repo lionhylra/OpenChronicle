@@ -29,16 +29,53 @@ Read the console output. Common culprits:
 
 ## Captures are empty / tree has no content
 
-Most common cause: **Accessibility permission not granted** to the terminal you launched from.
+Start with `openchronicle status`. The **Accessibility** row reads `ok` when a recent capture carried an AX tree, and turns red when the last five captures in a row did not. A blind daemon still writes captures on schedule and still reports a recent `Last Capture`, so this row is the only status field that catches a lost grant.
 
 ```bash
-openchronicle capture-once
-cat ~/.openchronicle/capture-buffer/*.json | jq '.ax_tree | length' | head
+openchronicle status
+grep 'ax=False' ~/.openchronicle/logs/capture.log | tail
 ```
 
-If the tree is `{}` or tiny across the board, open System Settings → Privacy & Security → Accessibility and enable your terminal (Terminal, iTerm2, Warp, VS Code…) plus `openchronicle` itself if it appears. Restart the daemon.
+Most common cause: **Accessibility permission not granted** to whatever launched the daemon.
+
+Do not diagnose this with `capture-once` run from a terminal. macOS attributes Accessibility to the process tree's *responsible process*, which children inherit, so a `capture-once` you type yourself borrows your terminal's grant and reports `ax=True` even while the background daemon is completely blind. It proves the helper works, not that the daemon can see.
+
+Grant the permission to whatever sits at the top of the daemon's process tree:
+
+| How you run it | Grant this |
+| --- | --- |
+| `openchronicle start` from a terminal | your terminal app (Terminal, iTerm2, Ghostty, VS Code…) |
+| At login, via a LaunchAgent | `~/.openchronicle/OpenChronicle.app` |
+
+**Never grant Python itself.** A framework Python re-execs into `<prefix>/<version>/…/Resources/Python.app/Contents/MacOS/Python`, which is ad-hoc signed, so macOS pins the grant to both a versioned path and a cdhash. Any interpreter upgrade, including one Homebrew performs as an unrelated dependency bump, silently voids it. `OpenChronicle.app` exists precisely to hold the grant somewhere stable; see [Running at login](#running-at-login).
+
+After granting, restart the daemon. It stops retrying the AX watcher once it sees a denial (`watcher won't restart` in `capture.log`), so a restart is required rather than optional.
 
 Second most common cause: **`ax_depth` too shallow for Electron apps.** See [capture.md](capture.md#ax-depth-the-1-footgun).
+
+## Running at login
+
+`install.sh` builds `~/.openchronicle/OpenChronicle.app`. It is a small launcher that spawns `openchronicle start --foreground` as a child and waits, so it stays at the top of the process tree and the whole tree inherits its grant. Python underneath can then be upgraded freely.
+
+Point a LaunchAgent at it, in `~/Library/LaunchAgents/io.openchronicle.daemon.plist`:
+
+```xml
+<key>ProgramArguments</key>
+<array>
+    <string>/Users/YOU/.openchronicle/OpenChronicle.app/Contents/MacOS/openchronicle-agent</string>
+</array>
+<key>RunAtLoad</key>
+<true/>
+```
+
+```bash
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.openchronicle.daemon.plist
+launchctl kickstart -k gui/$(id -u)/io.openchronicle.daemon
+```
+
+Then add `~/.openchronicle/OpenChronicle.app` under Accessibility (use ⌘⇧G in the file picker to reach the hidden folder), and Screen Recording too if you capture screenshots.
+
+Rebuilding the agent re-signs it with a new cdhash, which revokes the grant. `build-openchronicle-agent.sh` skips the compile when the binary is already current, so a plain reinstall is safe; a genuine rebuild means re-adding the app.
 
 ## No event-daily entries appearing
 
