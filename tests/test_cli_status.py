@@ -185,6 +185,79 @@ def test_last_capture_handles_corrupted_json(ac_root: Path) -> None:
 
 
 # ═══════════════════════════════════════════════════════════════════
+#  Accessibility health — captures written without an AX grant
+# ═══════════════════════════════════════════════════════════════════
+
+
+def _write_captures(*, ax_flags: list[bool]) -> None:
+    """Write one capture per flag, in order; True means it carries an ax_tree."""
+    buf = paths.capture_buffer_dir()
+    buf.mkdir(parents=True, exist_ok=True)
+    for i, has_ax in enumerate(ax_flags):
+        data: dict = {"timestamp": f"2026-04-22T14:{i:02d}:00+08:00", "screenshot": {}}
+        if has_ax:
+            data["ax_tree"] = {"apps": []}
+        (buf / f"c{i:02d}.json").write_text(json.dumps(data))
+
+
+def test_ax_state_unknown_when_too_few_captures(ac_root: Path) -> None:
+    """Fewer than _AX_SAMPLE captures is not enough to call it blind."""
+    _write_captures(ax_flags=[False] * (cli._AX_SAMPLE - 1))
+    assert cli._ax_state() == "unknown"
+
+
+def test_ax_state_blind_on_full_run_without_ax(ac_root: Path) -> None:
+    """An unbroken run of captures with no ax_tree means the grant is gone."""
+    _write_captures(ax_flags=[False] * cli._AX_SAMPLE)
+    assert cli._ax_state() == "blind"
+
+
+def test_ax_state_ok_when_any_recent_capture_has_ax(ac_root: Path) -> None:
+    """A single AX capture in the window clears it — lone misses are benign."""
+    _write_captures(ax_flags=[False] * (cli._AX_SAMPLE - 1) + [True])
+    assert cli._ax_state() == "ok"
+
+
+def test_ax_state_only_considers_the_recent_window(ac_root: Path) -> None:
+    """An old healthy capture must not mask a daemon that is blind right now."""
+    _write_captures(ax_flags=[True] + [False] * cli._AX_SAMPLE)
+    assert cli._ax_state() == "blind"
+
+
+def test_ax_state_unknown_on_corrupted_json(ac_root: Path) -> None:
+    """Unreadable captures report unknown rather than a false alarm."""
+    buf = paths.capture_buffer_dir()
+    buf.mkdir(parents=True, exist_ok=True)
+    for i in range(cli._AX_SAMPLE):
+        (buf / f"c{i:02d}.json").write_text("{not valid json")
+    assert cli._ax_state() == "unknown"
+
+
+def test_health_blind_outranks_healthy() -> None:
+    """A recent capture is not healthy when it carries no accessibility data."""
+    label, style = cli._health_status(9999, datetime.now().isoformat(), ax_blind=True)
+    assert "blind" in label
+    assert style == "red"
+
+
+def test_health_stale_outranks_blind() -> None:
+    """With no recent captures at all, staleness is the more accurate report."""
+    old = (datetime.now() - timedelta(minutes=10)).isoformat()
+    label, _ = cli._health_status(9999, old, ax_blind=True)
+    assert "stale" in label
+
+
+def test_status_renders_accessibility_row(ac_root: Path) -> None:
+    """Status surfaces the blind state instead of reporting a healthy daemon."""
+    _write_captures(ax_flags=[False] * cli._AX_SAMPLE)
+    runner = CliRunner()
+    result = runner.invoke(cli.app, ["status"])
+    assert result.exit_code == 0, result.output
+    assert "Accessibility" in result.output
+    assert "no accessibility data" in result.output
+
+
+# ═══════════════════════════════════════════════════════════════════
 #  Status command integration tests
 # ═══════════════════════════════════════════════════════════════════
 

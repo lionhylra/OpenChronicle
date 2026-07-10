@@ -81,15 +81,27 @@ def _daemon_uptime() -> str:
         return "unknown"
 
 
+_AX_SAMPLE = 5
+"""How many recent captures must all lack AX data before we call it blind."""
+
+
+def _recent_capture_files(limit: int) -> list[Path]:
+    """Return up to ``limit`` newest capture buffer files, oldest first.
+
+    Buffer files are named by ISO timestamp, so lexical order is chronological.
+    """
+    buf = paths.capture_buffer_dir()
+    if not buf.exists():
+        return []
+    return sorted(p for p in buf.iterdir() if p.suffix == ".json")[-limit:]
+
+
 def _last_capture_info() -> tuple[str | None, str | None]:
     """Return ``(timestamp, app_name)`` of the most recent capture buffer file.
 
     Returns ``(None, None)`` when the buffer directory is empty or missing.
     """
-    buf = paths.capture_buffer_dir()
-    if not buf.exists():
-        return None, None
-    json_files = sorted(p for p in buf.iterdir() if p.suffix == ".json")
+    json_files = _recent_capture_files(1)
     if not json_files:
         return None, None
     try:
@@ -102,7 +114,29 @@ def _last_capture_info() -> tuple[str | None, str | None]:
         return json_files[-1].stem, None
 
 
-def _health_status(pid: int | None, last_ts: str | None) -> tuple[str, str]:
+def _ax_state() -> str:
+    """Return ``"ok"``, ``"blind"`` or ``"unknown"`` for recent AX capture.
+
+    A capture carries ``ax_tree`` only when mac-ax-helper read the
+    accessibility tree. Any single capture may miss it for benign reasons
+    (no frontmost app, helper timeout), so only an unbroken run of
+    ``_AX_SAMPLE`` means the Accessibility grant is gone. That failure is
+    otherwise invisible: the daemon keeps writing screenshots with no text
+    behind them, on schedule, and every other health signal stays green.
+    """
+    files = _recent_capture_files(_AX_SAMPLE)
+    if len(files) < _AX_SAMPLE:
+        return "unknown"
+    for path in files:
+        try:
+            if "ax_tree" in json.loads(path.read_bytes()):
+                return "ok"
+        except (OSError, ValueError):
+            return "unknown"
+    return "blind"
+
+
+def _health_status(pid: int | None, last_ts: str | None, ax_blind: bool = False) -> tuple[str, str]:
     """Return ``(label, style)`` for daemon health.
 
     ``style`` is a Rich-style string suitable for ``console.print``.
@@ -116,9 +150,11 @@ def _health_status(pid: int | None, last_ts: str | None) -> tuple[str, str]:
         age = (datetime.now(last.tzinfo) - last).total_seconds()
     except (ValueError, TypeError):
         return "running", "green"
-    if age < 300:  # 5 minutes
-        return "healthy", "green"
-    return "stale (no captures in >5m)", "yellow"
+    if age >= 300:  # 5 minutes
+        return "stale (no captures in >5m)", "yellow"
+    if ax_blind:
+        return "blind (capturing without accessibility data)", "red"
+    return "healthy", "green"
 
 
 # ─── commands ─────────────────────────────────────────────────────────────
@@ -198,7 +234,17 @@ def status() -> None:
 
     uptime = _daemon_uptime()
     last_ts, last_app = _last_capture_info()
-    health_label, health_style = _health_status(pid, last_ts)
+    ax_state = _ax_state()
+    health_label, health_style = _health_status(pid, last_ts, ax_blind=ax_state == "blind")
+
+    ax_row = {
+        "ok": "[green]ok[/green]",
+        "blind": (
+            f"[red]no accessibility data in last {_AX_SAMPLE} captures — "
+            f"re-grant Accessibility, then restart[/red]"
+        ),
+        "unknown": "unknown (too few captures)",
+    }[ax_state]
 
     table = Table(show_header=False, box=None, padding=(0, 2))
     table.add_row("Version", __version__)
@@ -207,6 +253,7 @@ def status() -> None:
     table.add_row("Uptime", uptime)
     table.add_row("Health", f"[{health_style}]{health_label}[/{health_style}]")
     table.add_row("Capture", "[yellow]paused[/yellow]" if paused else "active")
+    table.add_row("Accessibility", ax_row)
 
     if last_ts:
         try:
