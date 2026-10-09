@@ -41,6 +41,11 @@ def _run_once(cfg: Config) -> int:
             # so we don't LLM-process hours of backfill on startup.
             latest_end = current_floor - timedelta(minutes=lookback_minutes)
 
+        # Stored timestamps keep the fixed UTC offset they were written
+        # with. Re-express them in local time so windows pick up the
+        # current offset across daylight-saving changes: the store and
+        # its readers compare ISO strings, so mixed offsets misorder rows.
+        latest_end = latest_end.astimezone()
         cursor = store.floor_to_window(latest_end, window_minutes)
         if cursor < latest_end:
             cursor = latest_end
@@ -49,7 +54,7 @@ def _run_once(cfg: Config) -> int:
         produced = 0
         while cursor + step <= current_floor:
             window_start = cursor
-            window_end = cursor + step
+            window_end = (cursor + step).astimezone()
             block = aggregator.produce_block_for_window(
                 cfg, conn, start=window_start, end=window_end,
             )
