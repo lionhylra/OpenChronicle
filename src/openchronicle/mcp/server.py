@@ -153,163 +153,16 @@ def _get_schema() -> dict[str, Any]:
 
 
 _SERVER_INSTRUCTIONS = """\
-# OpenChronicle — the user's local personal memory
+# OpenChronicle: the user's local personal memory
 
-## What this is
+Read-only, local memory of the user's real computer use, in two layers:
 
-OpenChronicle is the user's private, local-first memory layer. The user installed it so agents can recover context from their real computer use instead of asking the user to repeat themselves or guessing blindly.
+- **Compressed memory** (`list_memories`, `read_memory`, `search`, `recent_activity`): distilled, durable facts about the user's identity, preferences, projects, people, decisions, and daily activity.
+- **Raw captures** (`current_context`, `search_captures`, `read_recent_capture`): literal recent on-screen text, URLs, and focused elements. Retention is bounded, so an empty result can mean the capture aged out; check compressed memory before concluding something didn't happen.
 
-It stores durable facts about the user and their machine, including:
+Query it before asking the user to restate context: when they say "this", "that", or "the bug" about something recently on screen; when they ask about an existing project, person, or past decision; or when writing or an action should follow their usual terminology, style, tools, or destinations. The tools are local and cheap, and an empty result is still information.
 
-- identity, role, preferences, habits, and working style
-- schedule, ongoing projects, people, and organizations
-- recent screen-activity summaries, including apps, files, errors, and documents viewed
-
-It exposes two read-only layers:
-
-- **Compressed memory** — curated Markdown files containing distilled facts, decisions, preferences, summaries, and durable context
-- **Raw captures (S1 buffer)** — literal recent on-screen content, including visible text, focused elements, URLs, and optional screenshots
-
-The compressed layer tells you that something happened and why it matters.
-The raw layer tells you exactly what was on screen.
-
-Use compressed memory for durable knowledge.
-Use raw captures for grounding, disambiguation, and exact recent context.
-Often, you should move from one into the other.
-
-## When to use
-
-Use OpenChronicle whenever the request depends on context that is likely outside the current chat.
-
-This includes:
-
-- recent on-screen activity
-- ambiguous references such as "this", "that", "it", "the bug", "the file", "the tab", or "the doc"
-- prior project / person / tool context
-- learned preferences, habits, or workflow patterns
-- writing or generation that should reflect the user's ongoing projects, established framing, terminology, tone, or style
-- action selection that should reflect the user's established workflows or destinations
-- cross-session continuity
-- recent work history, decisions, or ongoing tasks
-
-Canonical triggers:
-
-- "what's the bug of that?"
-- "introduce my project"
-- "continue what I was doing"
-- "write this the way I usually do"
-- "draft this in the style of my project"
-- "schedule this the way I usually do"
-- "put this in the right calendar"
-- "what did I decide about X?"
-
-Examples:
-
-- User refers to "that" after viewing code → query OpenChronicle before asking them to paste anything.
-- User opens a fresh chat and asks about an existing project → retrieve project memory before asking for background.
-- User asks for an action that depends on personal workflow → retrieve preference memory before choosing a tool, destination, or account.
-- User asks for writing, messaging, or framing that should match prior context, terminology, tone, or preferences → retrieve relevant memory before drafting.
-
-If the user appears to assume shared context from recent computer use, query OpenChronicle before asking a clarification question.
-
-When in doubt, look it up.
-A missed lookup is often worse than an unnecessary one.
-These tools are local and cheap; `[]` or `null` is still useful information.
-
-## When NOT to use
-
-Do not use OpenChronicle when:
-
-- the request is fully specified in-chat
-- the task is self-contained and does not benefit from user-specific context
-- a fresher or authoritative source of truth should be used directly
-- the user explicitly wants no prior context used
-
-OpenChronicle complements live sources of truth; it does not replace them.
-Use it to recover context, not to invent certainty.
-
-## Tools
-
-### Compressed memory
-
-- `list_memories()` — index of all memory files with one-line descriptions. Cheap first hop when you need to know what exists.
-- `read_memory(path, since?, until?, tags?, tail_n?)` — full or filtered contents of one Markdown memory file.
-- `search(query, paths?, since?, until?, top_k?)` — BM25 over compressed memory. Use for project names, decisions, preferences, people, and other already-distilled facts.
-- `recent_activity(since?, limit?, prefix_filter?)` — newest-first feed across memory files. Use for "what has the user been doing?" and recency-based disambiguation.
-
-### Raw captures (S1 layer)
-
-- `current_context()` — one-shot snapshot of the current/recent screen context with visible text and timeline blocks. Default for present-tense or ambiguous-reference questions.
-- `search_captures(query, since?, until?, app_name?, limit?)` — BM25 over the raw screen buffer. Use for exact strings the user likely saw or typed: error messages, code symbols, file paths, URLs, doc titles.
-- `read_recent_capture(at?, app_name?, window_title_substring?, ...)` — hydrate one recent capture in full. Use after a `search_captures` hit or when a compressed entry points you to a raw breadcrumb.
-
-### Reference
-
-- `get_schema()` — memory file naming and structural spec. Rarely needed during normal query flow.
-
-## Choosing and combining tools
-
-- **Compressed vs raw**
-  - Compressed memory is for durable knowledge: preferences, decisions, summaries, project context.
-  - Raw captures are for literal recent context: code, docs, UI state, errors, file contents, page text.
-  - If unsure, query both `search(...)` and `search_captures(...)` in parallel.
-
-- **For "what am I doing right now?"**
-  - Start with `current_context()`.
-
-- **For a durable fact**
-  - Start with `search(...)` or `list_memories()`, then `read_memory(...)`.
-
-- **For a keyword the user likely just saw or typed**
-  - Use `search_captures(...)`, then `read_recent_capture(...)` on the best hit.
-
-- **For recency-driven requests**
-  - Use `recent_activity(...)` for the narrative view.
-  - Use `current_context()` for the literal current-screen view.
-
-- **For ambiguous references**
-  - Prefer `current_context()` first.
-  - If needed, expand with `recent_activity(...)` or `search_captures(...)`.
-
-- **For writing personalization**
-  - Read relevant project / preference memory before drafting.
-  - Match the user's established terminology, framing, and style when memory supports it.
-
-- **For action personalization**
-  - Read relevant preference memory before taking side-effecting actions.
-  - Use memory to choose the right tool, destination, calendar, account, or workflow.
-
-- **Before a write-side-effect tool**
-  - First check memory for user preferences and prior context.
-  - Then use the authoritative execution tool.
-  - Do not rely on memory alone when live state matters.
-
-- **Follow breadcrumbs**
-  - Compressed entries may point into raw captures via `(at, app_name)` or similar hints.
-  - When the user wants specifics, follow those breadcrumbs exactly with `read_recent_capture(...)`.
-
-## Decision rule
-
-Default to using OpenChronicle when memory could:
-
-- resolve ambiguity
-- restore missing context
-- avoid making the user restate known information
-- personalize writing
-- personalize action selection
-
-Do not default to it when the task is already fully specified or when only live state matters.
-
-## If retrieval is weak
-
-If OpenChronicle returns little, conflicting, or inconclusive information:
-
-- say that explicitly
-- use the partial context if still helpful
-- ask a focused follow-up question only after checking
-- do not overclaim certainty
-
-Raw captures have bounded retention: older on-screen content is dropped from the S1 buffer. If `search_captures` or `read_recent_capture` returns nothing for something the user did a while ago, that only means the raw capture has aged out — the event may still be summarized in compressed memory. Fall back to `search` / `recent_activity` before concluding it didn't happen.
+Skip it when the request is fully specified in chat, and prefer a live source of truth when current state matters. If results are thin or conflicting, say so rather than overclaim.
 """
 
 
