@@ -36,7 +36,7 @@ stateDiagram-v2
     ended --> reduced: reducer OK<br/>+ terminal classifier (trailing window)
     ended --> failed: reducer fail
 
-    failed --> reduced: retry schedule (5/15/30/60/120 min)<br/>or daily safety-net
+    failed --> reduced: retry schedule (5/15/30/60 min)<br/>or daily safety-net
     failed --> failed: retry still fails<br/>(retry_count++ up to MAX_RETRIES=5)
 
     reduced --> [*]

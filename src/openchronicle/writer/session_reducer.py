@@ -11,6 +11,8 @@ files instead of a session DB table. For a session that just ended:
   4. On LLM success mark the session row ``reduced``; on failure with
      retries remaining mark it ``failed`` + schedule next retry; on
      terminal failure write a heuristic entry and mark ``reduced``.
+     A session gets 5 attempts: retries run 5, 15, 30 and 60 minutes
+     after each failure, and the fifth failure is terminal.
 
 This module is called from three places:
 
@@ -56,7 +58,9 @@ logger = get("openchronicle.writer")
 
 # Matches Einsia. The index into this tuple is the attempt counter
 # *before* the retry — a freshly-failed row (retry_count=0) schedules
-# at _RETRY_BACKOFF_MINUTES[0] = 5 min.
+# at _RETRY_BACKOFF_MINUTES[0] = 5 min. The tuple's length sets
+# _MAX_RETRIES = 5 attempts, and the fifth failure is terminal, so only
+# the first four delays (5/15/30/60) are ever scheduled.
 _RETRY_BACKOFF_MINUTES: tuple[int, ...] = (5, 15, 30, 60, 120)
 _MAX_RETRIES: int = len(_RETRY_BACKOFF_MINUTES)
 
