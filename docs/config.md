@@ -18,6 +18,7 @@ model = "gpt-5.4-nano"
 api_key_env = "OPENAI_API_KEY"
 # base_url = "https://your-gateway/v1"
 # api_key  = "sk-..."        # overrides api_key_env if set
+# max_tokens = 16384         # output cap per call; unset = provider/gateway default
 
 [models.timeline]     # short-window normalizer — runs constantly, keep cheap but not weak
 # inherits from default
@@ -44,6 +45,28 @@ Stage → purpose:
 | `reducer` | on session end, on retry after a failure, and in the daily safety net | Turns a session's timeline blocks into one event-daily entry with time-ranged sub_tasks. |
 | `classifier` | after each successful reducer run | Reads the just-written entry + context, extracts durable facts into user-/project-/tool-/topic-/person-/org- files via a tool-call loop. |
 | `compact` | after commits that flag files | Rewrites a fat file; rejects if >5% noun-phrase loss. |
+
+### Output cap (`max_tokens`)
+
+`max_tokens` caps the output tokens of each LLM call in a stage. Like every other field it inherits from `[models.default]`, and a stage section can override it. When it is unset (or 0), OpenChronicle sends no cap and the provider or gateway default applies. That default can be smaller than a stage needs: Claude on Bedrock through an OpenAI-compatible gateway such as Portkey defaults to 4096 output tokens.
+
+A reply that hits the cap stops mid-output with `finish_reason` `"length"`. The JSON stages then log a parse error: `timeline` falls back to its heuristic entries, and a terminal `reducer` call marks the session `failed` and retries it on its backoff (see [writer.md](writer.md#retry--heuristic-fallback)), where the same session is likely to hit the cap again.
+
+Size the cap per stage from its largest output:
+
+| Stage | Output size driver |
+|---|---|
+| `timeline` | Verbatim authored text from busy one-minute windows. |
+| `reducer` | Verbatim-heavy sub_tasks for a whole session or flush window. |
+| `classifier` | One tool-call turn, usually short. |
+| `compact` | The whole rewritten file, so it scales with `writer.soft_limit_tokens`. |
+
+```toml
+[models.reducer]
+max_tokens = 16384
+```
+
+The cap is a ceiling, not a target. Calls that finish under it cost the same as before; only calls that would have been cut off run longer.
 
 ### Fully local with Ollama
 
