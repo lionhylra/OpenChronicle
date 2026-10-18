@@ -41,7 +41,7 @@ Stage → purpose:
 | Stage | Runs | What it does |
 |---|---|---|
 | `timeline` | every 60s while captures exist | Normalizes a short (default 1-min) capture window into a list of activity records with authored text preserved verbatim. |
-| `reducer` | on session end + daily safety net | Turns a session's timeline blocks into one event-daily entry with time-ranged sub_tasks. |
+| `reducer` | on session end, on retry after a failure, and in the daily safety net | Turns a session's timeline blocks into one event-daily entry with time-ranged sub_tasks. |
 | `classifier` | after each successful reducer run | Reads the just-written entry + context, extracts durable facts into user-/project-/tool-/topic-/person-/org- files via a tool-call loop. |
 | `compact` | after commits that flag files | Rewrites a fat file; rejects if >5% noun-phrase loss. |
 

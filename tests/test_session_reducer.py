@@ -370,3 +370,144 @@ def test_retry_due_picks_up_failed_rows(ac_root: Path, monkeypatch) -> None:
         row = session_store.get_by_id(conn, "sess_retry")
     assert row is not None
     assert row.status == "reduced"
+
+
+def _insert_failed_row(sid: str, start: datetime, end: datetime, *, retry_count: int,
+                       next_retry_at: datetime) -> None:
+    with fts.cursor() as conn:
+        session_store.insert(
+            conn,
+            session_store.SessionRow(
+                id=sid,
+                start_time=start,
+                end_time=end,
+                status="failed",
+                retry_count=retry_count,
+                next_retry_at=next_retry_at,
+            ),
+        )
+
+
+def test_retry_due_leaves_rows_whose_backoff_has_not_elapsed(ac_root: Path, monkeypatch) -> None:
+    start = datetime(2026, 4, 21, 15, 0, tzinfo=_TZ)
+    _seed_blocks(start)
+    future = datetime.now().astimezone() + timedelta(minutes=10)
+    _insert_failed_row("sess_wait", start, start + timedelta(minutes=15),
+                       retry_count=1, next_retry_at=future)
+
+    monkeypatch.setenv("OPENCHRONICLE_LLM_MOCK", "1")
+    cfg = config_mod.load(ac_root / "config.toml")
+    assert session_reducer.retry_due(cfg) == []
+
+    with fts.cursor() as conn:
+        row = session_store.get_by_id(conn, "sess_wait")
+    assert row is not None
+    assert row.status == "failed"
+    assert row.retry_count == 1
+
+
+def test_retry_due_runs_on_done_for_each_retry(ac_root: Path, monkeypatch) -> None:
+    start = datetime(2026, 4, 21, 15, 0, tzinfo=_TZ)
+    _seed_blocks(start)
+    past = datetime.now().astimezone() - timedelta(minutes=1)
+    _insert_failed_row("sess_cb", start, start + timedelta(minutes=15),
+                       retry_count=1, next_retry_at=past)
+
+    monkeypatch.setenv("OPENCHRONICLE_LLM_MOCK", "1")
+    monkeypatch.setenv(
+        "OPENCHRONICLE_LLM_MOCK_JSON",
+        json.dumps({"summary": "recovered", "sub_tasks": ["[15:00-15:15, Cursor] ok, involving —"]}),
+    )
+    cfg = config_mod.load(ac_root / "config.toml")
+    seen: list[session_reducer.ReduceResult] = []
+    results = session_reducer.retry_due(cfg, on_done=seen.append)
+
+    assert [r.session_id for r in seen] == ["sess_cb"]
+    assert seen == results
+    assert seen[0].written is True
+    assert seen[0].is_final is True
+
+
+def test_retry_due_survives_a_failing_on_done(ac_root: Path, monkeypatch) -> None:
+    start = datetime(2026, 4, 21, 15, 0, tzinfo=_TZ)
+    _seed_blocks(start)
+    past = datetime.now().astimezone() - timedelta(minutes=1)
+    _insert_failed_row("sess_cb_err", start, start + timedelta(minutes=15),
+                       retry_count=1, next_retry_at=past)
+
+    monkeypatch.setenv("OPENCHRONICLE_LLM_MOCK", "1")
+    monkeypatch.setenv(
+        "OPENCHRONICLE_LLM_MOCK_JSON",
+        json.dumps({"summary": "recovered", "sub_tasks": ["[15:00-15:15, Cursor] ok, involving —"]}),
+    )
+    cfg = config_mod.load(ac_root / "config.toml")
+
+    def _boom(_result: session_reducer.ReduceResult) -> None:
+        raise RuntimeError("classifier down")
+
+    results = session_reducer.retry_due(cfg, on_done=_boom)
+    assert len(results) == 1
+    with fts.cursor() as conn:
+        row = session_store.get_by_id(conn, "sess_cb_err")
+    assert row is not None
+    assert row.status == "reduced"
+
+
+def test_retry_due_skips_while_daily_catch_up_runs(ac_root: Path, monkeypatch) -> None:
+    start = datetime(2026, 4, 21, 15, 0, tzinfo=_TZ)
+    _seed_blocks(start)
+    past = datetime.now().astimezone() - timedelta(minutes=1)
+    _insert_failed_row("sess_locked", start, start + timedelta(minutes=15),
+                       retry_count=1, next_retry_at=past)
+
+    monkeypatch.setenv("OPENCHRONICLE_LLM_MOCK", "1")
+    cfg = config_mod.load(ac_root / "config.toml")
+    with session_reducer._catch_up_lock:
+        assert session_reducer.retry_due(cfg) == []
+
+    with fts.cursor() as conn:
+        row = session_store.get_by_id(conn, "sess_locked")
+    assert row is not None
+    assert row.status == "failed"
+
+
+def test_failed_reduce_is_retried_once_backoff_elapses(ac_root: Path, monkeypatch) -> None:
+    start = datetime(2026, 4, 21, 15, 0, tzinfo=_TZ)
+    end = start + timedelta(minutes=15)
+    _seed_blocks(start)
+    cfg = config_mod.load(ac_root / "config.toml")
+
+    # First attempt: unparseable output → failed, retry scheduled 5 min out.
+    monkeypatch.setenv("OPENCHRONICLE_LLM_MOCK", "1")
+    monkeypatch.setenv("OPENCHRONICLE_LLM_MOCK_JSON", "not json")
+    before = datetime.now().astimezone()
+    first = session_reducer.reduce_session(
+        cfg, session_id="sess_backoff", start_time=start, end_time=end,
+    )
+    assert first.written is False
+    with fts.cursor() as conn:
+        row = session_store.get_by_id(conn, "sess_backoff")
+    assert row is not None and row.status == "failed" and row.next_retry_at is not None
+    delay = row.next_retry_at - before
+    assert timedelta(minutes=5) <= delay < timedelta(minutes=6)
+
+    # Not yet due: the retry pass leaves it alone.
+    monkeypatch.setenv(
+        "OPENCHRONICLE_LLM_MOCK_JSON",
+        json.dumps({"summary": "recovered", "sub_tasks": ["[15:00-15:15, Cursor] ok, involving —"]}),
+    )
+    assert session_reducer.retry_due(cfg) == []
+
+    # Backoff elapses: the next retry pass reduces it.
+    with fts.cursor() as conn:
+        conn.execute(
+            "UPDATE sessions SET next_retry_at=? WHERE id=?",
+            ((datetime.now().astimezone() - timedelta(seconds=1)).isoformat(), "sess_backoff"),
+        )
+    results = session_reducer.retry_due(cfg)
+    assert [r.session_id for r in results] == ["sess_backoff"]
+    assert results[0].succeeded is True
+    with fts.cursor() as conn:
+        row = session_store.get_by_id(conn, "sess_backoff")
+    assert row is not None
+    assert row.status == "reduced"

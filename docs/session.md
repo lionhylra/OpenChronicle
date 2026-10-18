@@ -64,11 +64,12 @@ Why 5-min minimum: the timeline stage is a verbatim-preserving normalizer, not a
 - **`on_session_start`** — persists an `active` row immediately. A crash mid-session leaves a recoverable trace.
 - **`on_session_end`** — marks the row `ended`, then spawns `reduce_session_async`. On terminal-reduce success, the reducer's `on_done` callback fires the classifier over `[classified_end or session_start, now)` — the trailing window the 30-min tick didn't reach.
 
-Four daemon tasks back this up:
+Five daemon tasks back this up:
 
 - **`run_check_cuts`** — every `session.tick_seconds` (default 30s), calls `check_cuts()` so idle-gap and timeout cuts fire even when no events are arriving.
 - **`run_flush_tick`** — every `session.flush_minutes` (default 5), runs the reducer over the active session's new blocks and advances `flush_end`.
 - **`run_classifier_tick`** — every `classifier.interval_minutes` (default 30), classifies event-daily entries that landed since `classified_end` and advances it.
+- **`run_retry_tick`**: every 60s, runs `retry_due`, which re-reduces each `failed` session whose `next_retry_at` has elapsed and fires the same terminal classifier on success.
 - **`run_daily_safety_net`** — at local `reducer.daily_tick_hour:minute` (default 23:55), force-ends the currently-open session and runs `reduce_all_pending` to catch anything stranded at `ended`/`failed`.
 
 ## CLI

@@ -12,13 +12,17 @@ files instead of a session DB table. For a session that just ended:
      retries remaining mark it ``failed`` + schedule next retry; on
      terminal failure write a heuristic entry and mark ``reduced``.
 
-This module is called from two places:
+This module is called from three places:
 
-  * The SessionManager's ``on_session_end`` callback — spawns
+  * The SessionManager's ``on_session_end`` callback spawns
     ``reduce_session`` on a daemon thread so the dispatcher doesn't
     block on LLM latency.
-  * The daily 23:55 cron / retry tick — calls ``retry_due`` which
-    picks up any ``failed`` rows whose ``next_retry_at`` has elapsed.
+  * The retry tick (``session/tick.run_retry_tick``, every minute)
+    calls ``retry_due``, which picks up any ``failed`` rows whose
+    ``next_retry_at`` has elapsed.
+  * The daily 23:55 safety net calls ``reduce_all_pending``, which
+    reduces every ``ended`` or ``failed`` row regardless of
+    ``next_retry_at``.
 """
 
 from __future__ import annotations
@@ -27,6 +31,7 @@ import json
 import re
 import sqlite3
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -54,6 +59,11 @@ logger = get("openchronicle.writer")
 # at _RETRY_BACKOFF_MINUTES[0] = 5 min.
 _RETRY_BACKOFF_MINUTES: tuple[int, ...] = (5, 15, 30, 60, 120)
 _MAX_RETRIES: int = len(_RETRY_BACKOFF_MINUTES)
+
+# Serialises the two catch-up passes (``retry_due`` and
+# ``reduce_all_pending``) so they never reduce the same failed row at the
+# same time and append its entry twice.
+_catch_up_lock = threading.Lock()
 
 
 @dataclass
@@ -327,25 +337,50 @@ def reduce_session_async(
     return t
 
 
-def retry_due(cfg: Config) -> list[ReduceResult]:
-    """Pick up any ``failed`` session rows whose ``next_retry_at`` has elapsed."""
-    now = datetime.now().astimezone()
-    results: list[ReduceResult] = []
-    with fts.cursor() as conn:
-        due = session_store.list_due_for_retry(conn, now=now)
-    for row in due:
-        if row.end_time is None:
-            logger.warning("session %s: failed row has no end_time, skipping", row.id)
-            continue
-        results.append(
-            reduce_session(
+def retry_due(
+    cfg: Config,
+    *,
+    on_done: Callable[[ReduceResult], None] | None = None,
+) -> list[ReduceResult]:
+    """Pick up any ``failed`` session rows whose ``next_retry_at`` has elapsed.
+
+    ``on_done`` runs after each retried reduce, as it does for the
+    session-end reducer. Returns an empty list without touching the store
+    when the daily safety net is already running.
+    """
+    if not _catch_up_lock.acquire(blocking=False):
+        logger.debug("retry: catch-up pass already running, skipping this tick")
+        return []
+    try:
+        now = datetime.now().astimezone()
+        results: list[ReduceResult] = []
+        with fts.cursor() as conn:
+            due = session_store.list_due_for_retry(conn, now=now)
+        for row in due:
+            if row.end_time is None:
+                logger.warning("session %s: failed row has no end_time, skipping", row.id)
+                continue
+            logger.info(
+                "session %s: retrying reduce (attempt %d/%d)",
+                row.id, row.retry_count + 1, _MAX_RETRIES,
+            )
+            result = reduce_session(
                 cfg,
                 session_id=row.id,
                 start_time=row.start_time,
                 end_time=row.end_time,
             )
-        )
-    return results
+            results.append(result)
+            if on_done is not None:
+                try:
+                    on_done(result)
+                except Exception as exc:  # noqa: BLE001
+                    logger.warning(
+                        "session %s: on_done callback failed: %s", row.id, exc
+                    )
+        return results
+    finally:
+        _catch_up_lock.release()
 
 
 def reduce_all_pending(cfg: Config) -> list[ReduceResult]:
@@ -353,23 +388,25 @@ def reduce_all_pending(cfg: Config) -> list[ReduceResult]:
 
     Called from the daily 23:55 safety-net. Covers ``ended`` rows
     whose async reducer thread got killed at shutdown, and ``failed``
-    rows regardless of ``next_retry_at``.
+    rows regardless of ``next_retry_at``. Waits for an in-flight retry
+    pass to finish first.
     """
-    with fts.cursor() as conn:
-        rows = session_store.list_pending_reduction(conn)
-    out: list[ReduceResult] = []
-    for row in rows:
-        if row.end_time is None:
-            continue
-        out.append(
-            reduce_session(
-                cfg,
-                session_id=row.id,
-                start_time=row.start_time,
-                end_time=row.end_time,
+    with _catch_up_lock:
+        with fts.cursor() as conn:
+            rows = session_store.list_pending_reduction(conn)
+        out: list[ReduceResult] = []
+        for row in rows:
+            if row.end_time is None:
+                continue
+            out.append(
+                reduce_session(
+                    cfg,
+                    session_id=row.id,
+                    start_time=row.start_time,
+                    end_time=row.end_time,
+                )
             )
-        )
-    return out
+        return out
 
 
 # ─── Block selection + prompt rendering ─────────────────────────────────────

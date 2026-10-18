@@ -114,7 +114,7 @@ Check `writer.log`:
 tail -50 ~/.openchronicle/logs/writer.log
 ```
 
-Look for `reducer failed (retry N/5)` lines. After 5 failed attempts the reducer writes a heuristic entry tagged `heuristic` and marks the session `reduced` — you should *never* see a permanently-stuck session.
+Look for `reducer failed (retry N/5)` lines, each with the time of the next attempt, and `retrying reduce (attempt N/5)` when the daemon's retry tick picks the session up again. After 5 failed attempts the reducer writes a heuristic entry tagged `heuristic` and marks the session `reduced` — you should *never* see a permanently-stuck session.
 
 Force a catch-up pass:
 

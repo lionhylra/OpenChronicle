@@ -1,15 +1,21 @@
 """Async daemon wiring for the session/reducer pipeline.
 
-Three asyncio tasks live here:
+The asyncio tasks and the manager factory live here:
 
-  * ``run_check_cuts`` — calls ``SessionManager.check_cuts`` every
+  * ``run_check_cuts``: calls ``SessionManager.check_cuts`` every
     ``session.tick_seconds`` so idle gaps / soft cuts fire even when
     the dispatcher is quiet.
-  * ``run_daily_safety_net`` — once per local day at HH:MM (from
+  * ``run_flush_tick``: incremental reduce of the active session every
+    ``session.flush_minutes``.
+  * ``run_classifier_tick``: durable-fact classification of the active
+    session every ``classifier.interval_minutes``.
+  * ``run_retry_tick``: every minute, retries ``failed`` terminal
+    reduces whose ``next_retry_at`` backoff has elapsed.
+  * ``run_daily_safety_net``: once per local day at HH:MM (from
     ``reducer.daily_tick_hour/minute``), force-ends the currently open
-    session, retries any ``failed`` sessions, and covers the edge case
-    where the process was offline across midnight.
-  * ``build_manager`` — factory that wires ``on_session_end`` to
+    session, reduces every ``ended`` or ``failed`` session, and covers
+    the edge case where the process was offline across midnight.
+  * ``build_manager``: factory that wires ``on_session_end`` to
     persist a ``sessions`` row and spawn the S2 reducer thread.
 """
 
@@ -28,6 +34,10 @@ from . import store as session_store
 from .manager import SessionManager
 
 logger = get("openchronicle.session")
+
+# How often run_retry_tick looks for failed sessions that are due. The
+# shortest backoff step is 5 minutes, so a retry starts at most a minute late.
+_RETRY_TICK_SECONDS = 60
 
 
 def build_manager(cfg: Config) -> SessionManager:
@@ -242,6 +252,38 @@ async def run_classifier_tick(cfg: Config, manager: SessionManager) -> None:
             raise
         except Exception as exc:  # noqa: BLE001
             logger.error("classifier tick failed: %s", exc, exc_info=True)
+
+
+async def run_retry_tick(cfg: Config) -> None:
+    """Retry failed terminal reduces on the reducer's backoff schedule.
+
+    Every ``_RETRY_TICK_SECONDS``, runs ``session_reducer.retry_due``,
+    which re-reduces each ``failed`` session whose ``next_retry_at`` has
+    elapsed. A retry that lands an entry fires the same terminal
+    classifier as a first-attempt success. The first pass runs at
+    startup, so retries that fell due while the daemon was down are not
+    left for the daily safety net.
+    """
+    if not cfg.reducer.enabled:
+        logger.info("retry tick loop not started (reducer disabled)")
+        return
+    on_done = functools.partial(_classify_after_reduce, cfg)
+    logger.info("reducer retry loop started (every %ds)", _RETRY_TICK_SECONDS)
+    while True:
+        try:
+            results = await asyncio.to_thread(
+                session_reducer.retry_due, cfg, on_done=on_done,
+            )
+            if results:
+                logger.info(
+                    "retry tick: %d session(s) retried, %d written",
+                    len(results), sum(1 for r in results if r.written),
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001
+            logger.error("retry tick failed: %s", exc, exc_info=True)
+        await asyncio.sleep(_RETRY_TICK_SECONDS)
 
 
 def _seconds_until_next_local(hour: int, minute: int) -> float:

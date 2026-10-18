@@ -32,7 +32,7 @@ For each session that ended, `reduce_session`:
 
 If the LLM call fails or returns unparseable JSON:
 
-- **Retry queue.** Backoff schedule `5 / 15 / 30 / 60 / 120` minutes (verbatim from Einsia). The session row moves to `status=failed` with `next_retry_at` set; the daily safety-net picks it up. (Flush failures don't schedule retries — the next flush covers a bigger window, and the terminal reduce is authoritative.)
+- **Retry queue.** Backoff schedule `5 / 15 / 30 / 60 / 120` minutes (verbatim from Einsia). The session row moves to `status=failed` with `next_retry_at` set. The daemon's `reducer-retry` task checks every minute and re-runs the terminal reduce once `next_retry_at` has elapsed; a retry that lands an entry fires the terminal classifier as a first-attempt success would. The daily safety net also reduces any `failed` row regardless of `next_retry_at`. (Flush failures don't schedule retries — the next flush covers a bigger window, and the terminal reduce is authoritative.)
 - **Exhausted retries.** A heuristic entry is written (one sub_task per distinct app, tagged `heuristic`), and the row is marked `reduced`. A session is never silently lost.
 
 ### Event-daily file ownership

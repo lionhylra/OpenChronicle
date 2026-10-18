@@ -2,8 +2,9 @@
 
 The v2 writer is driven by session boundaries. ``SessionManager.on_session_end``
 (wired in ``session/tick.py``) spawns the S2 reducer on a daemon thread, and
-the reducer's success callback kicks the classifier. No periodic writer loop
-is needed — each session produces exactly one reducer + classifier pass.
+the reducer's success callback kicks the classifier. Each session produces
+one terminal reducer + classifier pass; if that reduce fails, the retry tick
+re-runs it on the reducer's backoff schedule.
 """
 
 from __future__ import annotations
@@ -66,6 +67,9 @@ async def _run(cfg: Config, *, capture_only: bool = False) -> None:
         ),
         asyncio.create_task(
             session_tick.run_check_cuts(cfg, session_manager), name="session",
+        ),
+        asyncio.create_task(
+            session_tick.run_retry_tick(cfg), name="reducer-retry",
         ),
         asyncio.create_task(
             session_tick.run_daily_safety_net(cfg, session_manager),

@@ -111,3 +111,62 @@ def test_build_manager_wires_reducer_end_to_end(ac_root: Path, monkeypatch) -> N
 
     assert row is not None
     assert row.status in ("reduced", "ended")  # Either the thread raced or it finished
+
+
+async def test_run_retry_tick_retries_due_session_and_classifies(
+    ac_root: Path, monkeypatch
+) -> None:
+    import asyncio
+
+    start = datetime(2026, 4, 21, 9, 0, tzinfo=_TZ)
+    _seed_block(start)
+    past = datetime.now().astimezone() - timedelta(minutes=1)
+    with fts.cursor() as conn:
+        session_store.insert(
+            conn,
+            session_store.SessionRow(
+                id="sess_tick_retry",
+                start_time=start,
+                end_time=start + timedelta(minutes=5),
+                status="failed",
+                retry_count=1,
+                next_retry_at=past,
+            ),
+        )
+
+    monkeypatch.setenv("OPENCHRONICLE_LLM_MOCK", "1")
+    monkeypatch.setenv(
+        "OPENCHRONICLE_LLM_MOCK_JSON",
+        json.dumps({"summary": "ok", "sub_tasks": ["[09:00-09:05, Cursor] x, involving —"]}),
+    )
+    classified: list[str] = []
+    monkeypatch.setattr(
+        session_tick, "_classify_after_reduce",
+        lambda _cfg, result: classified.append(result.session_id),
+    )
+
+    cfg = config_mod.load(ac_root / "config.toml")
+    task = asyncio.create_task(session_tick.run_retry_tick(cfg))
+    try:
+        for _ in range(100):
+            with fts.cursor() as conn:
+                row = session_store.get_by_id(conn, "sess_tick_retry")
+            if row and row.status == "reduced" and classified:
+                break
+            await asyncio.sleep(0.05)
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    assert row is not None
+    assert row.status == "reduced"
+    assert classified == ["sess_tick_retry"]
+
+
+async def test_run_retry_tick_not_started_when_reducer_disabled(ac_root: Path) -> None:
+    (ac_root / "config.toml").write_text("[reducer]\nenabled = false\n")
+    cfg = config_mod.load(ac_root / "config.toml")
+    assert cfg.reducer.enabled is False
+    # Returns immediately instead of looping.
+    await session_tick.run_retry_tick(cfg)
