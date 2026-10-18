@@ -16,6 +16,7 @@ Three asyncio tasks live here:
 from __future__ import annotations
 
 import asyncio
+import functools
 from datetime import datetime, timedelta
 
 from ..config import Config
@@ -64,58 +65,8 @@ def build_manager(cfg: Config) -> SessionManager:
             session_id=session_id,
             start_time=start,
             end_time=end,
-            on_done=_after_reduce,
+            on_done=functools.partial(_classify_after_reduce, cfg),
         )
-
-    def _after_reduce(result: session_reducer.ReduceResult) -> None:
-        """Terminal reducer succeeded → classify any window the 30-min tick missed."""
-        if not result.written or not result.entry_id or not result.path:
-            return
-        if not result.is_final:
-            # Incremental flushes are handled by run_classifier_tick on its
-            # own cadence — the reducer callback only fires the terminal
-            # catch-up for any trailing window the tick hadn't reached yet.
-            return
-        window_start: datetime | None = None
-        if result.end_time is not None:
-            with fts.cursor() as conn:
-                row = session_store.get_by_id(conn, result.session_id)
-                if row and row.classified_end:
-                    window_start = row.classified_end
-        try:
-            classify = classifier_mod.classify_after_reduce(
-                cfg,
-                session_id=result.session_id,
-                event_daily_path=result.path,
-                just_written_entry_id=result.entry_id,
-                session_start=result.start_time,
-                session_end=result.end_time,
-                window_start=window_start,
-            )
-            if classify.committed and classify.written_ids:
-                logger.info(
-                    "classifier %s: wrote %d entries into %s",
-                    result.session_id,
-                    len(classify.written_ids),
-                    ", ".join(classify.created_paths) or "existing files",
-                )
-            elif classify.skipped_reason:
-                logger.info(
-                    "classifier %s: skipped (%s)", result.session_id, classify.skipped_reason
-                )
-            else:
-                logger.info(
-                    "classifier %s: committed with no writes", result.session_id
-                )
-            if classify.committed and result.end_time is not None:
-                with fts.cursor() as conn:
-                    session_store.set_classified_end(
-                        conn, result.session_id, result.end_time,
-                    )
-        except Exception as exc:  # noqa: BLE001
-            logger.warning(
-                "classifier %s: crashed: %s", result.session_id, exc, exc_info=True
-            )
 
     return SessionManager(
         gap_minutes=cfg.session.gap_minutes,
@@ -124,6 +75,57 @@ def build_manager(cfg: Config) -> SessionManager:
         on_session_start=_on_start,
         on_session_end=_on_end,
     )
+
+
+def _classify_after_reduce(cfg: Config, result: session_reducer.ReduceResult) -> None:
+    """Terminal reducer succeeded → classify any window the 30-min tick missed."""
+    if not result.written or not result.entry_id or not result.path:
+        return
+    if not result.is_final:
+        # Incremental flushes are handled by run_classifier_tick on its
+        # own cadence — the reducer callback only fires the terminal
+        # catch-up for any trailing window the tick hadn't reached yet.
+        return
+    window_start: datetime | None = None
+    if result.end_time is not None:
+        with fts.cursor() as conn:
+            row = session_store.get_by_id(conn, result.session_id)
+            if row and row.classified_end:
+                window_start = row.classified_end
+    try:
+        classify = classifier_mod.classify_after_reduce(
+            cfg,
+            session_id=result.session_id,
+            event_daily_path=result.path,
+            just_written_entry_id=result.entry_id,
+            session_start=result.start_time,
+            session_end=result.end_time,
+            window_start=window_start,
+        )
+        if classify.committed and classify.written_ids:
+            logger.info(
+                "classifier %s: wrote %d entries into %s",
+                result.session_id,
+                len(classify.written_ids),
+                ", ".join(classify.created_paths) or "existing files",
+            )
+        elif classify.skipped_reason:
+            logger.info(
+                "classifier %s: skipped (%s)", result.session_id, classify.skipped_reason
+            )
+        else:
+            logger.info(
+                "classifier %s: committed with no writes", result.session_id
+            )
+        if classify.committed and result.end_time is not None:
+            with fts.cursor() as conn:
+                session_store.set_classified_end(
+                    conn, result.session_id, result.end_time,
+                )
+    except Exception as exc:  # noqa: BLE001
+        logger.warning(
+            "classifier %s: crashed: %s", result.session_id, exc, exc_info=True
+        )
 
 
 async def run_check_cuts(cfg: Config, manager: SessionManager) -> None:
