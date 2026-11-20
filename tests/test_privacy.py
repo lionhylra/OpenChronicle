@@ -50,6 +50,14 @@ def test_card_number_needs_a_valid_luhn_checksum() -> None:
     assert f.redact_text("3782 822463 10005") == "[REDACTED:card]"
 
 
+def test_card_followed_by_more_digits_is_still_masked() -> None:
+    f = _filter()
+    assert f.redact_text(f"{VALID_CARD} 123") == "[REDACTED:card] 123"
+    assert f.redact_text(f"{VALID_CARD} 12/27") == "[REDACTED:card] 12/27"
+    assert f.redact_text("4111111111111111 123") == "[REDACTED:card] 123"
+    assert f.redact_text(f"{INVALID_CARD} 123") == f"{INVALID_CARD} 123"
+
+
 def test_ids_that_only_pass_the_checksum_are_not_cards() -> None:
     f = _filter()
     for text in ("20260618-1648-158531", "1794195326147069", "20260909-1815-87259"):

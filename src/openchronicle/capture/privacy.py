@@ -102,11 +102,19 @@ class _Rule:
 
     def sub(self, text: str, counts: Counter[str]) -> str:
         def replace(m: re.Match[str]) -> str:
-            if self.validator is not None and not self.validator(m.group(0)):
-                return m.group(0)
+            found = m.group(0)
+            hit = found
+            # A match can run on into the next number (a card followed by its
+            # security code or expiry). When the whole match fails the check,
+            # drop the last separated group and try again.
+            while self.validator is not None and not self.validator(hit):
+                cut = max(hit.rfind(" "), hit.rfind("-"))
+                if cut <= 0:
+                    return found
+                hit = hit[:cut]
             counts[self.name] += 1
             keep = m.groupdict().get("keep") or ""
-            return f"{keep}[REDACTED:{self.name}]"
+            return f"{keep}[REDACTED:{self.name}]{found[len(hit):]}"
 
         return self.pattern.sub(replace, text)
 
