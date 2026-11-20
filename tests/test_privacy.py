@@ -239,6 +239,33 @@ def test_scrub_dry_run_changes_nothing_and_apply_cleans_everything(ac_root: Path
     assert "Nothing to scrub" in again.output
 
 
+def test_scrub_removes_replaced_text_from_the_database_file(ac_root: Path) -> None:
+    from openchronicle import paths
+
+    # The search index stores each word in lower case, apart from the original text.
+    buf = paths.capture_buffer_dir()
+    for i in range(30):
+        cap = _capture(
+            timestamp=f"2026-04-22T15:{i:02d}:00+08:00",
+            visible_text=f"key {AWS_KEY} line {i} " * 40,
+        )
+        path = buf / f"{scheduler_mod._safe_filename(cap['timestamp'])}.json"
+        path.write_text(json.dumps(cap))
+        scheduler_mod._index_capture(path.stem, cap)
+    db = paths.index_db()
+    wal = db.with_name(db.name + "-wal")
+
+    def leftovers() -> int:
+        with fts.cursor() as conn:
+            conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        blob = db.read_bytes() + (wal.read_bytes() if wal.exists() else b"")
+        return blob.lower().count(AWS_KEY.lower().encode())
+
+    assert leftovers() > 0
+    privacy_scrub.run(privacy.get_filter(PrivacyConfig()), apply=True)
+    assert leftovers() == 0
+
+
 def test_scrub_keeps_the_age_of_rewritten_captures(ac_root: Path) -> None:
     from openchronicle import paths
 

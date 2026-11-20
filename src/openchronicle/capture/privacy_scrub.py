@@ -141,9 +141,26 @@ def _scrub_memory(filt: PrivacyFilter, report: ScrubReport) -> None:
             index_md.rebuild(conn)
 
 
+def _purge_replaced_text() -> None:
+    """Remove replaced text from the database file, not only from search results.
+
+    An update or delete leaves the old text in the full-text index segments and in
+    free pages of ``index.db``. Merging the index segments drops the deleted terms,
+    VACUUM rewrites the file without free pages, and the checkpoint empties the
+    write-ahead log.
+    """
+    with fts.cursor() as conn:
+        conn.execute("INSERT INTO captures_fts(captures_fts) VALUES('optimize')")
+        conn.execute("INSERT INTO entries(entries) VALUES('optimize')")
+        conn.execute("VACUUM")
+        conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+
 def run(filt: PrivacyFilter, *, apply: bool) -> ScrubReport:
     report = ScrubReport(applied=apply)
     _scrub_captures(filt, report)
     _scrub_timeline(filt, report)
     _scrub_memory(filt, report)
+    if apply and report.changed_anything:
+        _purge_replaced_text()
     return report
