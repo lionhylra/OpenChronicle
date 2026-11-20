@@ -194,8 +194,20 @@ install_package() {
   log "creating virtualenv at ${VENV_DIR}"
   "${UV_BIN}" venv "${VENV_DIR}" --python "${python_target}" || die "failed to create virtualenv"
 
+  # Install the exact versions in uv.lock, so a reinstall gets the libraries the
+  # project was tested with rather than the newest ones pyproject.toml allows.
+  log "installing the locked dependencies into the virtualenv"
+  local requirements
+  requirements="$(mktemp)"
+  "${UV_BIN}" export --project "${ROOT_DIR}" --locked --no-dev --no-emit-project --quiet \
+    --output-file "${requirements}" \
+    || { rm -f "${requirements}"; die "uv.lock is missing or out of date with pyproject.toml; run 'uv lock'"; }
+  "${UV_BIN}" pip install --python "${VENV_DIR}/bin/python" --requirements "${requirements}" \
+    || { rm -f "${requirements}"; die "failed to install the locked dependencies into ${VENV_DIR}"; }
+  rm -f "${requirements}"
+
   log "installing OpenChronicle into the virtualenv"
-  "${UV_BIN}" pip install --python "${VENV_DIR}/bin/python" "${ROOT_DIR}" \
+  "${UV_BIN}" pip install --python "${VENV_DIR}/bin/python" --no-deps "${ROOT_DIR}" \
     || die "failed to install OpenChronicle into ${VENV_DIR}"
 
   OPENCHRONICLE_BIN="${VENV_DIR}/bin/openchronicle"
