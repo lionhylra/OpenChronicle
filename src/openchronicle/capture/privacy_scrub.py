@@ -15,6 +15,7 @@ from dataclasses import dataclass, field
 
 from .. import paths
 from ..store import entries as entries_mod
+from ..store import files as files_mod
 from ..store import fts, index_md
 from .privacy import PrivacyFilter, scrub_capture
 
@@ -66,7 +67,7 @@ def _scrub_captures(filt: PrivacyFilter, report: ScrubReport) -> None:
         report.redactions.update((data.get("privacy") or {}).get("redacted") or {})
         if report.applied:
             stat = p.stat()
-            p.write_text(json.dumps(data, ensure_ascii=False))
+            files_mod.atomic_write_text(p, json.dumps(data, ensure_ascii=False))
             # Keep the file's age: buffer retention counts from the original capture.
             os.utime(p, ns=(stat.st_atime_ns, stat.st_mtime_ns))
             rewritten.append((p.stem, data))
@@ -133,7 +134,7 @@ def _scrub_memory(filt: PrivacyFilter, report: ScrubReport) -> None:
         changed += 1
         report.redactions.update(counts)
         if report.applied:
-            p.write_text(new)
+            files_mod.atomic_write_text(p, new)
     report.memory_files_changed = changed
     if report.applied and changed:
         with fts.cursor() as conn:

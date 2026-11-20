@@ -1053,7 +1053,14 @@ def scrub(
         raise typer.Exit(0)
 
     if apply:
-        _warn_if_running()
+        pid = _read_pid()
+        if pid:
+            # The daemon writes the same capture and memory files.
+            console.print(
+                f"[red]The daemon is running (pid {pid}). Stop it with `openchronicle stop`, "
+                "then run `openchronicle scrub --apply` again.[/red]"
+            )
+            raise typer.Exit(1)
         report = privacy_scrub.run(filt, apply=False)
         if not report.changed_anything:
             console.print("[green]Nothing to scrub.[/green]")

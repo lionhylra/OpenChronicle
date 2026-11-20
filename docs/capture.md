@@ -161,7 +161,7 @@ Redaction finds text with a fixed shape. It cannot find a name, an address or a 
 
 ### Cleaning data that was recorded earlier
 
-`openchronicle scrub` applies the same rules to what is already stored: the capture buffer and its search index, the timeline blocks and the memory files. Captures that match a skip rule are deleted, and matching text elsewhere is masked. It is a dry run unless you pass `--apply`, and it asks for confirmation before changing anything. Rewritten captures keep their file age, so buffer retention is not restarted. After the changes, `index.db` is rewritten so the replaced text is gone from the database file and not only from search results. Stop the daemon first, because new captures arrive while it runs.
+`openchronicle scrub` applies the same rules to what is already stored: the capture buffer and its search index, the timeline blocks and the memory files. Captures that match a skip rule are deleted, and matching text elsewhere is masked. It is a dry run unless you pass `--apply`, and it asks for confirmation before changing anything. Rewritten captures keep their file age, so buffer retention is not restarted. After the changes, `index.db` is rewritten so the replaced text is gone from the database file and not only from search results. `--apply` refuses to run while the daemon is running, because the daemon writes the same files; stop it first with `openchronicle stop`. Each file is replaced in one step, so an interrupted scrub never leaves a half-written file.
 
 ```bash
 openchronicle scrub            # report what would change

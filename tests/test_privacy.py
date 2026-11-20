@@ -256,6 +256,35 @@ def test_scrub_dry_run_changes_nothing_and_apply_cleans_everything(ac_root: Path
     assert "Nothing to scrub" in again.output
 
 
+def test_scrub_apply_refuses_while_the_daemon_runs(
+    ac_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openchronicle import cli, paths
+
+    _seed()
+    before = sorted(p.name for p in paths.capture_buffer_dir().iterdir())
+    monkeypatch.setattr(cli, "_read_pid", lambda: 4242)
+    result = CliRunner().invoke(app, ["scrub", "--apply", "--yes"])
+    assert result.exit_code == 1
+    assert "daemon is running" in result.output
+    assert sorted(p.name for p in paths.capture_buffer_dir().iterdir()) == before
+    assert CliRunner().invoke(app, ["scrub"]).exit_code == 0
+
+
+def test_scrub_replaces_files_in_one_step(ac_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from openchronicle.store import files as files_mod
+
+    written: list[str] = []
+    real = files_mod.atomic_write_text
+    monkeypatch.setattr(
+        files_mod, "atomic_write_text", lambda p, text: (written.append(p.name), real(p, text))
+    )
+    _seed()
+    privacy_scrub.run(privacy.get_filter(PrivacyConfig()), apply=True)
+    assert "event-2026-04-22.md" in written
+    assert any(name.endswith(".json") for name in written)
+
+
 def test_scrub_removes_replaced_text_from_the_database_file(ac_root: Path) -> None:
     from openchronicle import paths
 
