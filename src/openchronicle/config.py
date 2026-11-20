@@ -42,13 +42,53 @@ def _as_tuple(value: Any) -> tuple:
 
 
 @dataclass(frozen=True)
+class BrowserScript:
+    """A script that prints the address of a browser's front tab.
+
+    It runs through ``osascript -l <language>``. A script may print several
+    addresses, one per line, when the browser cannot say which window is in front.
+    """
+
+    script: str
+    # "AppleScript" or "JavaScript" (JavaScript for Automation).
+    language: str = "AppleScript"
+
+
+def _as_browsers(value: Any) -> tuple[tuple[str, BrowserScript], ...]:
+    """Read the [capture.privacy.browsers] table: bundle ID -> script or {script, language}."""
+    if not isinstance(value, dict):
+        return tuple(value or ())
+    out: list[tuple[str, BrowserScript]] = []
+    for bundle_id, entry in value.items():
+        if isinstance(entry, BrowserScript):
+            out.append((bundle_id, entry))
+        elif isinstance(entry, str):
+            out.append((bundle_id, BrowserScript(entry)))
+        elif isinstance(entry, dict):
+            out.append((
+                bundle_id,
+                BrowserScript(
+                    script=str(entry.get("script", "")),
+                    language=str(entry.get("language", "AppleScript")),
+                ),
+            ))
+        else:
+            raise ValueError(
+                f"[capture.privacy.browsers].{bundle_id!r} must be a script or a table "
+                "with script and language"
+            )
+    return tuple(sorted(out))
+
+
+@dataclass(frozen=True)
 class PrivacyConfig:
     """Rules that keep sensitive screen content out of the capture buffer.
 
     Skip rules drop a whole capture before anything is stored. Redaction
     replaces matching text inside the capture that is kept. Patterns in the
-    skip lists are shell-style globs matched case-insensitively against the
-    whole value, so write ``*bank*`` rather than ``bank``. Lists are stored as
+    ``skip_*`` lists, apart from ``skip_domains`` and ``skip_paths``, are
+    shell-style globs matched case-insensitively against the whole value, so
+    write ``*bank*`` rather than ``bank``. Lists are stored as
     tuples so the config stays hashable and the compiled rules can be cached.
     """
 
@@ -75,6 +115,17 @@ class PrivacyConfig:
         "AutoFill & Passwords",
     )
     skip_url_patterns: tuple[str, ...] = ()
+    # Sites whose pages are never captured. A domain also covers its subdomains,
+    # so "bank.example" covers "ib.bank.example".
+    skip_domains: tuple[str, ...] = ()
+    # Folders that are never captured: Finder showing the folder or one inside
+    # it, or any app whose front window has a file from it open.
+    skip_paths: tuple[str, ...] = ()
+    # Browsers to ask for the address of the front tab, by bundle ID, on top of
+    # the built-in Safari and Chrome scripts (capture/front_location.py). An
+    # entry replaces the built-in script for its bundle ID, and an empty script
+    # stops that browser from being asked.
+    browsers: tuple[tuple[str, BrowserScript], ...] = ()
     # Built-in redactors to apply (see capture/privacy.py for the names).
     # `email` is available but off by default because names and addresses
     # are often exactly what a work memory needs.
@@ -101,10 +152,13 @@ class PrivacyConfig:
             "skip_app_names",
             "skip_title_patterns",
             "skip_url_patterns",
+            "skip_domains",
+            "skip_paths",
             "redact",
             "redact_patterns",
         ):
             object.__setattr__(self, name, _as_tuple(getattr(self, name)))
+        object.__setattr__(self, "browsers", _as_browsers(self.browsers))
 
 
 @dataclass

@@ -18,9 +18,9 @@ from .. import paths
 from ..config import CaptureConfig
 from ..logger import get
 from ..store import fts as fts_store
-from . import ax_capture, s1_parser, screenshot, window_meta
+from . import ax_capture, front_location, s1_parser, screenshot, window_meta
 from .event_dispatcher import EventDispatcher
-from .privacy import get_filter
+from .privacy import PrivacyFilter, get_filter
 from .watcher import AXWatcherProcess
 
 logger = get("openchronicle.capture")
@@ -65,7 +65,7 @@ def _build_capture(
     privacy = get_filter(cfg.privacy)
     reason = privacy.skip_reason(
         bundle_id=meta.bundle_id, app_name=meta.app_name, title=meta.title
-    )
+    ) or _location_skip_reason(privacy, meta)
     if reason:
         logger.info("capture skipped (privacy rule %s)", reason)
         return None
@@ -96,6 +96,55 @@ def _build_capture(
         logger.info("capture skipped (privacy rule %s)", reason)
         return None
     return out
+
+
+_warned_unknown: set[str] = set()
+
+
+def _location_skip_reason(privacy: PrivacyFilter, meta: window_meta.WindowMeta) -> str | None:
+    """Check the folder, file and page the front window shows against the skip rules.
+
+    Only asks an app when a rule needs the answer. When the answer cannot be read
+    (for example, OpenChronicle may not control that app yet), the capture is
+    skipped, because a rule might have matched.
+    """
+    cfg = privacy.cfg
+    if not cfg.enabled:
+        return None
+
+    def unknown(rule: str) -> str:
+        if meta.bundle_id not in _warned_unknown:
+            _warned_unknown.add(meta.bundle_id)
+            logger.warning(
+                "cannot read what %s shows, so its captures are skipped for %s; allow "
+                "OpenChronicle to control it in System Settings > Privacy & Security > "
+                "Automation",
+                meta.app_name or meta.bundle_id,
+                rule,
+            )
+        return f"{rule} (unknown)"
+
+    if cfg.skip_paths:
+        if meta.document:
+            reason = privacy.skip_reason(path=front_location.document_path(meta.document))
+            if reason:
+                return reason
+        if meta.bundle_id == front_location.FINDER:
+            folder = front_location.finder_folder()
+            if folder is None:
+                return unknown("skip_paths")
+            if folder and (reason := privacy.skip_reason(path=folder)):
+                return reason
+
+    browser = privacy.browsers.get(meta.bundle_id)
+    if (cfg.skip_domains or cfg.skip_url_patterns) and browser:
+        urls = front_location.browser_urls(browser)
+        if urls is None:
+            return unknown("skip_domains" if cfg.skip_domains else "skip_url_patterns")
+        for url in urls:
+            if reason := privacy.skip_reason(url=url):
+                return reason
+    return None
 
 
 def _write_capture(out: dict[str, Any]) -> Path:

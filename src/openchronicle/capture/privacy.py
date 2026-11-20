@@ -18,13 +18,16 @@ from __future__ import annotations
 import fnmatch
 import functools
 import json
+import os
 import re
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..config import PrivacyConfig
+from . import front_location
 
 _Validator = Callable[[str], bool]
 
@@ -143,6 +146,18 @@ class PrivacyFilter:
                     f"invalid regex #{i + 1} in [capture.privacy].redact_patterns: {exc}"
                 ) from exc
         self._rules = tuple(rules)
+        self._domains = tuple(d.lower().lstrip("*.") for d in cfg.skip_domains if d.strip())
+        self._paths = tuple(_folder_key(p) for p in cfg.skip_paths if p.strip())
+        browsers = {**front_location.BUILTIN_BROWSERS, **dict(cfg.browsers)}
+        for bundle_id, browser in browsers.items():
+            if browser.language not in front_location.LANGUAGES:
+                raise ValueError(
+                    f"unknown language {browser.language!r} for {bundle_id!r} in "
+                    f"[capture.privacy.browsers]; choose from "
+                    f"{', '.join(front_location.LANGUAGES)}"
+                )
+        # Bundle ID -> script that reads the address of the front tab.
+        self.browsers = {b: s for b, s in browsers.items() if s.script.strip()}
 
     # Skip rules -----------------------------------------------------------
 
@@ -153,6 +168,18 @@ class PrivacyFilter:
         v = value.lower()
         return any(fnmatch.fnmatchcase(v, p.lower()) for p in patterns)
 
+    def _on_skip_domain(self, url: str | None) -> bool:
+        if not url or not self._domains:
+            return False
+        host = (urlsplit(url if "://" in url else f"https://{url}").hostname or "").lower()
+        return any(host == d or host.endswith(f".{d}") for d in self._domains)
+
+    def _in_skip_folder(self, path: str | None) -> bool:
+        if not path or not self._paths:
+            return False
+        key = _folder_key(path)
+        return any(key == root or key.startswith(f"{root}/") for root in self._paths)
+
     def skip_reason(
         self,
         *,
@@ -160,6 +187,7 @@ class PrivacyFilter:
         app_name: str | None = None,
         title: str | None = None,
         url: str | None = None,
+        path: str | None = None,
     ) -> str | None:
         """Name the rule that forbids capturing this window, or None.
 
@@ -176,6 +204,10 @@ class PrivacyFilter:
             return "skip_title_patterns"
         if self._matches(url, c.skip_url_patterns):
             return "skip_url_patterns"
+        if self._on_skip_domain(url):
+            return "skip_domains"
+        if self._in_skip_folder(path):
+            return "skip_paths"
         return None
 
     # Redaction ------------------------------------------------------------
@@ -238,6 +270,11 @@ class PrivacyFilter:
             if self.cfg.drop_screenshot_when_redacted:
                 capture.pop("screenshot", None)
         return None
+
+
+def _folder_key(path: str) -> str:
+    """Compare paths after following links, ignoring case as macOS volumes do."""
+    return os.path.realpath(os.path.expanduser(path.strip())).rstrip("/").casefold()
 
 
 @functools.lru_cache(maxsize=8)

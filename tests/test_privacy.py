@@ -322,6 +322,9 @@ def test_scrub_keeps_the_age_of_rewritten_captures(ac_root: Path) -> None:
     assert int(target.stat().st_mtime) == 1_000_000_000
 
 
+# --- folders, sites and windows that are never captured ------------------------------
+
+
 def test_default_skip_covers_password_managers_and_autofill_settings() -> None:
     f = _filter()
     assert f.skip_reason(bundle_id="com.1password.1password") == "skip_bundle_ids"
@@ -329,3 +332,153 @@ def test_default_skip_covers_password_managers_and_autofill_settings() -> None:
     assert f.skip_reason(title="AutoFill") == "skip_title_patterns"
     assert f.skip_reason(title="AutoFill & Passwords") == "skip_title_patterns"
     assert f.skip_reason(title="AutoFill tips - Notes") is None
+
+
+def test_skip_domains_cover_subdomains_only() -> None:
+    f = _filter(skip_domains=("bank.example", "otherbank.example"))
+    assert f.skip_reason(url="https://ib.bank.example/login") == "skip_domains"
+    assert f.skip_reason(url="bank.example") == "skip_domains"
+    assert f.skip_reason(url="https://www.otherbank.example/au/") == "skip_domains"
+    assert f.skip_reason(url="https://notbank.example/") is None
+    assert f.skip_reason(url="https://otherbank.example.evil.test/") is None
+
+
+def test_skip_paths_cover_the_folder_and_everything_inside(tmp_path: Path) -> None:
+    private = tmp_path / "Private"
+    (private / "tax").mkdir(parents=True)
+    (tmp_path / "Private2").mkdir()
+    link = tmp_path / "shortcut"
+    link.symlink_to(private)
+    f = _filter(skip_paths=(str(private),))
+    assert f.skip_reason(path=str(private) + "/") == "skip_paths"
+    assert f.skip_reason(path=str(private / "tax" / "return.pdf")) == "skip_paths"
+    assert f.skip_reason(path=str(link / "tax")) == "skip_paths"
+    assert f.skip_reason(path=str(private).upper()) == "skip_paths"
+    assert f.skip_reason(path=str(tmp_path / "Private2")) is None
+
+
+def test_load_reads_domains_and_paths(tmp_path: Path) -> None:
+    p = tmp_path / "config.toml"
+    p.write_text(
+        '[capture.privacy]\nskip_domains = ["bank.example"]\nskip_paths = ["~/Private"]\n'
+    )
+    cfg = config_mod.load(p)
+    assert cfg.capture.privacy.skip_domains == ("bank.example",)
+    assert cfg.capture.privacy.skip_paths == ("~/Private",)
+
+
+def _meta(**kw):
+    from openchronicle.capture import window_meta
+
+    return window_meta.WindowMeta(**kw)
+
+
+def test_finder_showing_a_private_folder_is_skipped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from openchronicle.capture import front_location
+
+    private = tmp_path / "Private"
+    private.mkdir()
+    f = _filter(skip_paths=(str(private),))
+    finder = _meta(app_name="Finder", title="Private", bundle_id="com.apple.finder")
+
+    monkeypatch.setattr(front_location, "finder_folder", lambda: f"{private}/")
+    assert scheduler_mod._location_skip_reason(f, finder) == "skip_paths"
+    monkeypatch.setattr(front_location, "finder_folder", lambda: str(tmp_path))
+    assert scheduler_mod._location_skip_reason(f, finder) is None
+    monkeypatch.setattr(front_location, "finder_folder", lambda: "")
+    assert scheduler_mod._location_skip_reason(f, finder) is None
+    monkeypatch.setattr(front_location, "finder_folder", lambda: None)
+    assert scheduler_mod._location_skip_reason(f, finder) == "skip_paths (unknown)"
+
+
+def test_a_file_from_a_private_folder_is_skipped_in_any_app(tmp_path: Path) -> None:
+    private = tmp_path / "my docs"
+    private.mkdir()
+    f = _filter(skip_paths=(str(private),))
+    doc = _meta(
+        app_name="Preview",
+        bundle_id="com.apple.Preview",
+        document=(private / "tax return.pdf").as_uri(),
+    )
+    assert scheduler_mod._location_skip_reason(f, doc) == "skip_paths"
+
+
+BRAVE = "com.brave.Browser"
+
+
+def test_browser_page_on_a_skipped_domain_is_skipped(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openchronicle.capture import front_location
+
+    f = _filter(skip_domains=("thirdbank.example",))
+    monkeypatch.setattr(front_location, "_run", lambda *a: "https://my.thirdbank.example/x")
+    for bundle in ("com.apple.Safari", "com.google.Chrome"):
+        assert scheduler_mod._location_skip_reason(f, _meta(bundle_id=bundle)) == "skip_domains"
+    monkeypatch.setattr(front_location, "_run", lambda *a: "missing value")
+    assert scheduler_mod._location_skip_reason(f, _meta(bundle_id="com.apple.Safari")) is None
+    monkeypatch.setattr(front_location, "_run", lambda *a: None)
+    safari = _meta(app_name="Safari", bundle_id="com.apple.Safari")
+    assert scheduler_mod._location_skip_reason(f, safari) == "skip_domains (unknown)"
+
+
+def test_a_configured_browser_is_asked_with_its_own_script(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from openchronicle.capture import front_location
+
+    calls: list[tuple[str, str]] = []
+    pages = "https://example.com/\nhttps://netbank.thirdbank.example/"
+
+    def run(script: str, language: str = "AppleScript") -> str:
+        calls.append((script, language))
+        return pages
+
+    monkeypatch.setattr(front_location, "_run", run)
+    browser = _meta(app_name="Brave", bundle_id=BRAVE)
+    assert scheduler_mod._location_skip_reason(_filter(skip_domains=("thirdbank.example",)), browser) is None
+
+    f = _filter(
+        skip_domains=("thirdbank.example",),
+        browsers={BRAVE: {"script": "tabs()", "language": "JavaScript"}},
+    )
+    assert scheduler_mod._location_skip_reason(f, browser) == "skip_domains"
+    assert calls == [("tabs()", "JavaScript")]
+    pages = "https://example.com/"
+    assert scheduler_mod._location_skip_reason(f, browser) is None
+
+
+def test_browsers_replace_or_remove_a_builtin_script() -> None:
+    f = _filter(browsers={"com.apple.Safari": "safari()", "com.google.Chrome": ""})
+    assert f.browsers["com.apple.Safari"].script == "safari()"
+    assert f.browsers["com.apple.Safari"].language == "AppleScript"
+    assert "com.google.Chrome" not in f.browsers
+
+
+def test_an_unknown_browser_language_names_the_setting() -> None:
+    with pytest.raises(ValueError, match="capture.privacy.browsers"):
+        _filter(browsers={BRAVE: {"script": "x", "language": "Python"}})
+
+
+def test_load_reads_browsers(tmp_path: Path) -> None:
+    p = tmp_path / "config.toml"
+    p.write_text(
+        "[capture.privacy.browsers]\n"
+        f'"{BRAVE}" = "brave()"\n'
+        '"com.example.Other" = { script = "other()", language = "JavaScript" }\n'
+    )
+    browsers = dict(config_mod.load(p).capture.privacy.browsers)
+    assert browsers[BRAVE] == config_mod.BrowserScript("brave()")
+    assert browsers["com.example.Other"] == config_mod.BrowserScript("other()", "JavaScript")
+
+
+def test_apps_are_not_asked_when_no_rule_needs_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    from openchronicle.capture import front_location
+
+    def boom(*args: str) -> str:
+        raise AssertionError("no lookup expected")
+
+    monkeypatch.setattr(front_location, "_run", boom)
+    f = _filter()
+    for bundle in ("com.apple.finder", "com.google.Chrome", "com.apple.Safari"):
+        assert scheduler_mod._location_skip_reason(f, _meta(bundle_id=bundle)) is None

@@ -174,7 +174,7 @@ Tuning notes:
 
 ## `[capture.privacy]`
 
-Keeps sensitive screen content out of the buffer. How the filter works, and its limits, are in [capture](capture.md#privacy-filter). Skip patterns are shell-style globs matched case-insensitively against the whole value, so write `*bank*` rather than `bank`.
+Keeps sensitive screen content out of the buffer. How the filter works, and its limits, are in [capture](capture.md#privacy-filter). Skip patterns are shell-style globs matched case-insensitively against the whole value, so write `*bank*` rather than `bank`. Two lists are not globs: `skip_domains` holds site names, and each one also covers its subdomains, so `bank.example` covers `ib.bank.example` but not `notbank.example`. `skip_paths` holds folders, and each one also covers every folder and file inside it; `~` is expanded and links are followed.
 
 ```toml
 [capture.privacy]
@@ -186,13 +186,20 @@ skip_app_names = []
 skip_title_patterns = ["*incognito*", "*private browsing*", "*inprivate*",
                        "AutoFill", "AutoFill & Passwords"]
 skip_url_patterns = []                  # e.g. ["https://*.mybank.example/*"]
+skip_domains = []                       # e.g. ["bank.example"]; subdomains are included
+skip_paths = []                         # e.g. ["~/Documents/Private"]; folders inside are included
 redact = ["card", "aws_access_key", "github_token", "slack_token", "api_key",
           "jwt", "bearer_token", "private_key", "secret_assignment"]   # "email" is also available
 redact_patterns = []                    # extra regular expressions, shown as [REDACTED:custom]
 drop_screenshot_when_redacted = true
+
+[capture.privacy.browsers]               # extra browsers to ask for the front tab's address
+"com.brave.Browser" = 'tell application id "com.brave.Browser" to return URL of active tab of front window'
 ```
 
-A setting you write replaces the whole default list for that key, so copy the defaults you still want. An unknown name in `redact` or an invalid regex in `redact_patterns` makes every capture fail, with an error in `capture.log` that names the setting. To also stop all screenshots, set `include_screenshot = false` in `[capture]`.
+A setting you write replaces the whole default list for that key, so copy the defaults you still want. `browsers` is the exception: it is a table keyed by bundle ID, and its entries are added to the built-in Safari and Chrome scripts. An unknown name in `redact`, an invalid regex in `redact_patterns` or an unknown `language` in `browsers` makes every capture fail, with an error in `capture.log` that names the setting. To also stop all screenshots, set `include_screenshot = false` in `[capture]`.
+
+Each `browsers` entry is the script that prints the address of the browser's front tab, run through `osascript`. A plain string is AppleScript. For JavaScript for Automation, give a table: `"com.example.Browser" = { language = "JavaScript", script = '...' }`. The script may print several addresses, one per line, and the capture is skipped when any of them matches. An entry for `com.apple.Safari` or `com.google.Chrome` replaces the built-in script, and an empty script stops OpenChronicle from asking that browser. Browsers are asked only while `skip_domains` or `skip_url_patterns` is set.
 
 ## `[timeline]`
 

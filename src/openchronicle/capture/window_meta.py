@@ -27,7 +27,13 @@ tell application "System Events"
     on error
         set winTitle to ""
     end try
-    return appName & "\\n" & winTitle & "\\n" & bundleId
+    try
+        set docURL to value of attribute "AXDocument" of front window of frontProc
+        if docURL is missing value then set docURL to ""
+    on error
+        set docURL to ""
+    end try
+    return appName & "\\n" & winTitle & "\\n" & bundleId & "\\n" & docURL
 end tell
 """
 
@@ -37,6 +43,8 @@ class WindowMeta:
     app_name: str = ""
     title: str = ""
     bundle_id: str = ""
+    # The file open in the front window, as a file:// URL, when the app reports one.
+    document: str = ""
 
 
 def active_window() -> WindowMeta:
@@ -59,4 +67,5 @@ def active_window() -> WindowMeta:
         app_name=parts[0] if len(parts) > 0 else "",
         title=parts[1] if len(parts) > 1 else "",
         bundle_id=parts[2] if len(parts) > 2 else "",
+        document=parts[3] if len(parts) > 3 else "",
     )
