@@ -223,12 +223,18 @@ def _focus_entries_in_range(
 
 
 def _align_tz(ts: datetime, ref: datetime) -> datetime:
-    """Make ``ts`` comparable with ``ref`` — if one is naive, make the other naive too."""
+    """Make ``ts`` comparable with ``ref``.
+
+    Entry timestamps are written as local wall-clock time without an offset
+    (see ``store.entries``), so a timestamp without a zone is local time, not
+    time in ``ref``'s zone. The session's zone can differ from the local one,
+    for example after a daylight-saving change.
+    """
     if (ts.tzinfo is None) == (ref.tzinfo is None):
         return ts
-    if ts.tzinfo is None and ref.tzinfo is not None:
-        return ts.replace(tzinfo=ref.tzinfo)
-    return ts.replace(tzinfo=None)
+    if ts.tzinfo is None:
+        return ts.astimezone()
+    return ts.astimezone().replace(tzinfo=None)
 
 
 def _parse_entry_ts(text: str) -> datetime | None:

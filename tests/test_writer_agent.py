@@ -99,3 +99,23 @@ def test_writer_run_respects_reducer_disabled(ac_root: Path, monkeypatch) -> Non
     cfg.reducer.enabled = False
     result = agent.run(cfg)
     assert result.reduced == 0
+
+
+@pytest.mark.parametrize("local_tz", ["America/New_York", "Asia/Shanghai", "UTC"])
+def test_entry_time_without_zone_is_local_time(local_tz: str, monkeypatch) -> None:
+    """A session in +08:00 still finds an entry stamped in local time elsewhere."""
+    import time
+
+    from openchronicle.writer import classifier
+
+    monkeypatch.setenv("TZ", local_tz)
+    time.tzset()
+    try:
+        now_local = datetime.now().astimezone()
+        stamp = datetime.fromisoformat(now_local.strftime("%Y-%m-%dT%H:%M"))
+        session_start = (now_local - timedelta(hours=1)).astimezone(_TZ)
+        aligned = classifier._align_tz(stamp, session_start)
+        assert session_start <= aligned <= now_local
+    finally:
+        monkeypatch.undo()
+        time.tzset()
