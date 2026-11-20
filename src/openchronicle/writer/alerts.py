@@ -18,6 +18,11 @@ key or a used-up gateway budget can go unnoticed for days.
 * The first success on the route after a notification shows a recovery
   notification and ends the streak.
 
+Notifications go through the OpenChronicle Alerts app in the data folder
+when it is installed (``resources/build-alerts-app.sh``), so they carry
+OpenChronicle's name and icon; otherwise, or when the app reports an
+error, they are sent with osascript and appear under Script Editor.
+
 A notification never contains prompt or screen content. Streaks live in
 memory, so each process (the daemon, a CLI command, a backfill script)
 tracks its own, and a daemon restart starts afresh. Times are wall-clock,
@@ -26,12 +31,16 @@ so time asleep counts towards ``repeat_hours``.
 
 from __future__ import annotations
 
+import os
 import subprocess
+import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
+from pathlib import Path
 
+from .. import paths
 from ..config import Config
 from ..logger import get
 
@@ -75,23 +84,72 @@ def describe(exc: BaseException) -> str:
     return f"calls fail with {type(exc).__name__}"
 
 
+ALERTS_APP = "OpenChronicle Alerts.app"
+
+
+def _alerts_app() -> Path | None:
+    """The installed OpenChronicle Alerts app, if any (see resources/build-alerts-app.sh)."""
+    app = paths.root() / ALERTS_APP
+    return app if (app / "Contents" / "MacOS" / "openchronicle-alerts").exists() else None
+
+
+def _post_with_app(app: Path, title: str, message: str) -> bool:
+    """Post through the alerts app, so the banner carries OpenChronicle's name and icon.
+
+    Waits for the app to finish and returns False if it reported an error,
+    such as notifications not being allowed for OpenChronicle.
+    """
+    fd, err_name = tempfile.mkstemp(prefix="openchronicle-alert-", suffix=".err")
+    os.close(fd)
+    err = Path(err_name)
+    try:
+        proc = subprocess.run(
+            ["open", "-n", "-g", "-W", "-a", str(app), "--stderr", str(err), "--args", title, message],
+            capture_output=True, timeout=45, check=False,
+        )
+        error = err.read_text(errors="replace").strip()
+    finally:
+        err.unlink(missing_ok=True)
+    if proc.returncode == 0 and not error:
+        return True
+    logger.warning(
+        "alerts: %s could not post (%s); sending with osascript instead",
+        app.name, error or f"open exit {proc.returncode}",
+    )
+    return False
+
+
+def _post_with_osascript(title: str, message: str) -> None:
+    """Post with osascript; macOS shows the banner under Script Editor."""
+    subprocess.run(
+        [
+            "osascript",
+            "-e", "on run argv",
+            "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
+            "-e", "end run",
+            title, message,
+        ],
+        capture_output=True, timeout=15, check=False,
+    )
+
+
+def _deliver(title: str, message: str) -> None:
+    try:
+        app = _alerts_app()
+        if app is not None and _post_with_app(app, title.removeprefix(f"{_TITLE}: "), message):
+            return
+        _post_with_osascript(title, message)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("alerts: notification failed: %s", exc)
+
+
 def _notify(title: str, message: str) -> None:
-    """Show a macOS notification without blocking the caller."""
-    script = [
-        "osascript",
-        "-e", "on run argv",
-        "-e", "display notification (item 2 of argv) with title (item 1 of argv)",
-        "-e", "end run",
-        title, message,
-    ]
+    """Show a macOS notification without blocking the caller.
 
-    def _run() -> None:
-        try:
-            subprocess.run(script, capture_output=True, timeout=15, check=False)
-        except Exception as exc:  # noqa: BLE001
-            logger.warning("alerts: notification failed: %s", exc)
-
-    threading.Thread(target=_run, name="openchronicle-alert", daemon=True).start()
+    Uses the OpenChronicle Alerts app when it is installed in the data
+    folder, and osascript when it is not or when it reports an error.
+    """
+    threading.Thread(target=_deliver, args=(title, message), name="openchronicle-alert", daemon=True).start()
 
 
 def _duration(seconds: float) -> str:

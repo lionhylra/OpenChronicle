@@ -49,6 +49,8 @@ packages = ["src/openchronicle"]
 "resources/build-mac-ax-watcher.sh" = "openchronicle/_bundled/build-mac-ax-watcher.sh"
 "resources/openchronicle-agent.c" = "openchronicle/_bundled/openchronicle-agent.c"
 "resources/build-openchronicle-agent.sh" = "openchronicle/_bundled/build-openchronicle-agent.sh"
+"resources/build-alerts-app.sh" = "openchronicle/_bundled/build-alerts-app.sh"
+"resources/alerts-app" = "openchronicle/_bundled/alerts-app"
 
 [dependency-groups]
 dev = [

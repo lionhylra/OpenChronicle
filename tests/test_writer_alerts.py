@@ -6,6 +6,8 @@ osascript process starts and no network call is made.
 
 from __future__ import annotations
 
+import subprocess
+
 import pytest
 
 from openchronicle.config import AlertsConfig, Config, ModelConfig
@@ -347,3 +349,53 @@ def test_disabled_alerts_send_nothing(env, monkeypatch) -> None:
 )
 def test_describe(error: str, kind: str) -> None:
     assert kind in alerts.describe(RuntimeError(error))
+
+
+# ─── delivery ───────────────────────────────────────────────────────────────
+
+def _install_fake_app(root) -> None:
+    exe = root / alerts.ALERTS_APP / "Contents" / "MacOS" / "openchronicle-alerts"
+    exe.parent.mkdir(parents=True)
+    exe.write_text("")
+
+
+@pytest.fixture
+def deliver_env(tmp_path, monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setenv("OPENCHRONICLE_ROOT", str(tmp_path))
+    runs: list[list[str]] = []
+    app_error = {"text": ""}
+
+    def fake_run(cmd, **kwargs):
+        runs.append(cmd)
+        if cmd[0] == "open" and app_error["text"]:
+            err = cmd[cmd.index("--stderr") + 1]
+            with open(err, "w") as fh:
+                fh.write(app_error["text"])
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.setattr(alerts.subprocess, "run", fake_run)
+    return tmp_path, runs, app_error
+
+
+def test_delivery_uses_the_alerts_app_when_installed(deliver_env) -> None:
+    root, runs, _ = deliver_env
+    _install_fake_app(root)
+    alerts._deliver("OpenChronicle: Portkey unavailable", "msg")
+    (cmd,) = runs
+    assert cmd[:6] == ["open", "-n", "-g", "-W", "-a", str(root / alerts.ALERTS_APP)]
+    assert cmd[-3:] == ["--args", "Portkey unavailable", "msg"]
+
+
+def test_delivery_falls_back_to_osascript_when_the_app_reports_an_error(deliver_env) -> None:
+    root, runs, app_error = deliver_env
+    _install_fake_app(root)
+    app_error["text"] = "authorization failed: Notifications are not allowed for this application"
+    alerts._deliver("OpenChronicle: Portkey unavailable", "msg")
+    assert [c[0] for c in runs] == ["open", "osascript"]
+    assert runs[1][-2:] == ["OpenChronicle: Portkey unavailable", "msg"]
+
+
+def test_delivery_uses_osascript_without_the_app(deliver_env) -> None:
+    _, runs, _ = deliver_env
+    alerts._deliver("OpenChronicle: Ollama unavailable", "msg")
+    assert [c[0] for c in runs] == ["osascript"]

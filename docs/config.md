@@ -280,7 +280,17 @@ A route is where calls go: `Portkey` for a Portkey `base_url`, `Ollama` for an `
 3. While the streak lasts, the notification repeats at most once every `repeat_hours`. A failing primary with a fallback is retried every 5 minutes, which keeps reporting failures, so the daily repeat arrives even when every call is answered by the fallback.
 4. The first success on the route after a notification shows a "working again" notification and ends the streak.
 
-A notification never contains prompt or screen content. Streaks live in memory, so a daemon restart starts afresh, and a CLI command or script that calls the LLM tracks its own. Times are wall-clock, so time asleep counts towards `repeat_hours`. Notifications are sent with `osascript`, so macOS lists them under Script Editor; if no banner appears, check that Script Editor is allowed to send notifications in System Settings → Notifications.
+A notification never contains prompt or screen content. Streaks live in memory, so a daemon restart starts afresh, and a CLI command or script that calls the LLM tracks its own. Times are wall-clock, so time asleep counts towards `repeat_hours`.
+
+Notifications are sent by **OpenChronicle Alerts.app** when it is installed in the data folder (`~/.openchronicle/` or `$OPENCHRONICLE_ROOT`), so the banner carries OpenChronicle's name and book-stack icon. Without it, or when it reports an error (for example, notifications not allowed), the same notification is sent with `osascript`, and macOS shows it under Script Editor instead. To install the app:
+
+```bash
+bash resources/build-alerts-app.sh
+# or sign with a certificate instead of ad hoc:
+CODESIGN_IDENTITY="Apple Development: Your Name (TEAMID)" bash resources/build-alerts-app.sh
+```
+
+The script compiles `resources/alerts-app/OpenChronicleAlerts.swift`, renders the icon from `resources/alerts-app/AppIcon.svg`, signs the bundle, installs it, and opens it once so macOS asks whether OpenChronicle may send notifications. The app is separate from `OpenChronicle.app`, so building or replacing it never touches the Accessibility permission. If no banner appears, check that OpenChronicle (or Script Editor, without the app) is allowed to send notifications in System Settings → Notifications.
 
 ## Environment overrides
 

@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- OpenChronicle app icon: the upstream logo's book stack over a stream of
+       activity lines, in its navy, orange and cream palette, simplified into
+       flat shapes that stay readable at notification size. -->
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FCF6EC"/>
+      <stop offset="1" stop-color="#F3E8D6"/>
+    </linearGradient>
+  </defs>
+
+  <!-- macOS icon grid: 824 px rounded square centred in 1024 -->
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#bg)"/>
+
+  <g stroke="#1E3354" stroke-width="16" stroke-linejoin="round" stroke-linecap="round">
+    <!-- bottom book -->
+    <polygon points="302,474 512,579 512,641 302,536" fill="#1E3354"/>
+    <polygon points="512,579 722,474 722,536 512,641" fill="#C9602D"/>
+    <!-- middle book -->
+    <polygon points="302,402 512,507 512,569 302,464" fill="#1E3354"/>
+    <polygon points="512,507 722,402 722,464 512,569" fill="#C9602D"/>
+    <!-- top book -->
+    <polygon points="302,330 512,435 512,497 302,392" fill="#1E3354"/>
+    <polygon points="512,435 722,330 722,392 512,497" fill="#C9602D"/>
+    <polygon points="512,225 722,330 512,435 302,330" fill="#D97A42"/>
+  </g>
+
+  <!-- gaps between the books, so the stack reads as three books when small -->
+  <g stroke="#FCF6EC" stroke-width="12" stroke-linecap="butt" fill="none">
+    <line x1="310" y1="398" x2="512" y2="499"/>
+    <line x1="512" y1="499" x2="714" y2="398"/>
+    <line x1="310" y1="470" x2="512" y2="571"/>
+    <line x1="512" y1="571" x2="714" y2="470"/>
+  </g>
+
+  <!-- page edges on the orange faces -->
+  <g stroke="#FCF6EC" stroke-width="7" stroke-linecap="round" fill="none">
+    <line x1="532" y1="455" x2="702" y2="370"/>
+    <line x1="532" y1="476" x2="702" y2="391"/>
+    <line x1="532" y1="527" x2="702" y2="442"/>
+    <line x1="532" y1="548" x2="702" y2="463"/>
+    <line x1="532" y1="599" x2="702" y2="514"/>
+    <line x1="532" y1="620" x2="702" y2="535"/>
+  </g>
+
+  <!-- bookmark ribbon on the top cover -->
+  <polygon points="590,264 628,283 628,345 609,329 590,326" fill="#1E3354"/>
+
+  <!-- stream of activity flowing into the chronicle -->
+  <g stroke="#1E3354" stroke-width="20" stroke-linecap="round" fill="none">
+    <path d="M262,668 C352,632 432,700 512,688 C592,676 662,628 762,664"/>
+    <path d="M292,724 C382,690 452,756 532,740 C612,724 672,694 742,720"/>
+    <path d="M342,778 C412,752 482,800 552,788 C622,776 662,758 702,772"/>
+  </g>
+  <g fill="#1E3354">
+    <circle cx="238" cy="716" r="13"/>
+    <circle cx="784" cy="712" r="13"/>
+    <circle cx="304" cy="810" r="11"/>
+    <circle cx="732" cy="806" r="11"/>
+    <circle cx="512" cy="832" r="10"/>
+  </g>
+</svg>
