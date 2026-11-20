@@ -1,6 +1,11 @@
+import getpass
+import subprocess
 from pathlib import Path
 
 from openchronicle import config
+
+# Captured at import, before the autouse no_keychain fixture replaces it.
+_REAL_KEYCHAIN_SECRET = config._keychain_secret
 
 
 def test_defaults_when_no_file(tmp_path: Path) -> None:
@@ -49,6 +54,53 @@ def test_api_key_precedence(tmp_path: Path, monkeypatch) -> None:
     assert config.resolve_api_key(cfg) == "direct"
     cfg2 = config.ModelConfig(api_key="", api_key_env="ENV_KEY")
     assert config.resolve_api_key(cfg2) == "from-env"
+
+
+def test_api_key_falls_back_to_keychain(monkeypatch) -> None:
+    monkeypatch.delenv("ENV_KEY", raising=False)
+    monkeypatch.setattr(config, "_keychain_secret", {"ENV_KEY": "from-keychain"}.get)
+    cfg = config.ModelConfig(api_key="", api_key_env="ENV_KEY")
+    assert config.resolve_api_key(cfg) == "from-keychain"
+    monkeypatch.setenv("ENV_KEY", "from-env")
+    assert config.resolve_api_key(cfg) == "from-env"
+    assert config.resolve_api_key(config.ModelConfig(api_key="", api_key_env="")) is None
+
+
+def test_keychain_secret_runs_security(monkeypatch) -> None:
+    calls = []
+
+    def fake_run(argv, **kwargs):
+        calls.append(argv)
+        found = argv[argv.index("-s") + 1] == "MY_KEY"
+        return subprocess.CompletedProcess(
+            argv, 0 if found else 44, "secret\n" if found else "", ""
+        )
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(getpass, "getuser", lambda: "someone")
+    _REAL_KEYCHAIN_SECRET.cache_clear()
+    try:
+        assert _REAL_KEYCHAIN_SECRET("MY_KEY") == "secret"
+        assert _REAL_KEYCHAIN_SECRET("MY_KEY") == "secret"
+        assert _REAL_KEYCHAIN_SECRET("MISSING") is None
+    finally:
+        _REAL_KEYCHAIN_SECRET.cache_clear()
+    assert calls == [
+        ["security", "find-generic-password", "-a", "someone", "-s", "MY_KEY", "-w"],
+        ["security", "find-generic-password", "-a", "someone", "-s", "MISSING", "-w"],
+    ]
+
+
+def test_keychain_secret_without_security_binary(monkeypatch) -> None:
+    def missing(argv, **kwargs):
+        raise FileNotFoundError(argv[0])
+
+    monkeypatch.setattr(subprocess, "run", missing)
+    _REAL_KEYCHAIN_SECRET.cache_clear()
+    try:
+        assert _REAL_KEYCHAIN_SECRET("MY_KEY") is None
+    finally:
+        _REAL_KEYCHAIN_SECRET.cache_clear()
 
 
 def test_extra_headers_loaded_from_toml(tmp_path: Path) -> None:

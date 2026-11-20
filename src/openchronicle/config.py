@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import functools
+import getpass
 import os
+import subprocess
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -170,11 +173,40 @@ class Config:
         return self.models.get(stage) or self.models.get("default") or ModelConfig()
 
 
+@functools.cache
+def _keychain_secret(service: str) -> str | None:
+    """Read a generic password from the macOS login keychain, or None.
+
+    The item is looked up by service name and the current user's account
+    name, the layout `security add-generic-password -a "$USER" -s <service>`
+    creates. The result is cached for the life of the process, because
+    resolve_api_key runs on every LLM call; a changed keychain value takes
+    effect on the next daemon start.
+    """
+    try:
+        proc = subprocess.run(
+            ["security", "find-generic-password", "-a", getpass.getuser(), "-s", service, "-w"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    value = proc.stdout.strip()
+    return value if proc.returncode == 0 and value else None
+
+
 def resolve_api_key(cfg: ModelConfig) -> str | None:
+    """Return the API key for a model: api_key, then $api_key_env, then the keychain.
+
+    The keychain fallback reads the login keychain item whose service name is
+    api_key_env. It lets a LaunchAgent-started daemon, which does not inherit
+    shell-exported variables, use the same secret the shell exports.
+    """
     if cfg.api_key:
         return cfg.api_key
     if cfg.api_key_env:
-        return os.environ.get(cfg.api_key_env)
+        return os.environ.get(cfg.api_key_env) or _keychain_secret(cfg.api_key_env)
     return None
 
 

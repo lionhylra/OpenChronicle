@@ -48,6 +48,12 @@ Stage → purpose:
 | `classifier` | after each successful reducer run | Reads the just-written entry + context, extracts durable facts into user-/project-/tool-/topic-/person-/org- files via a tool-call loop. |
 | `compact` | after commits that flag files | Rewrites a fat file; rejects if >5% noun-phrase loss. |
 
+### API key (`api_key`, `api_key_env`)
+
+Each call resolves its key in this order: `api_key` if set, then the environment variable named by `api_key_env`, then on macOS the login keychain item whose service name is that same variable name and whose account is your user name (the item `security add-generic-password -a "$USER" -s OPENAI_API_KEY -w` creates). Set `api_key_env = ""` to send no key, as a local Ollama model needs.
+
+The keychain fallback matters when the daemon runs from a LaunchAgent: launchd does not load your shell profile, so variables exported there never reach the daemon. Keeping the key in the keychain under the variable's name gives the shell and the daemon one copy of it, and keeps it out of `config.toml`. The daemon reads the keychain once per process, so after changing the keychain value, restart the daemon.
+
 ### Output cap (`max_tokens`)
 
 `max_tokens` caps the output tokens of each LLM call in a stage. Like every other field it inherits from `[models.default]`, and a stage section can override it. When it is unset (or 0), OpenChronicle sends no cap and the provider or gateway default applies. That default can be smaller than a stage needs: Claude on Bedrock through an OpenAI-compatible gateway such as Portkey defaults to 4096 output tokens.

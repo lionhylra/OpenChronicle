@@ -18,3 +18,11 @@ def ac_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     paths.ensure_dirs()
     return root
+
+
+@pytest.fixture(autouse=True)
+def no_keychain(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep resolve_api_key's keychain fallback away from the real keychain."""
+    from openchronicle import config
+
+    monkeypatch.setattr(config, "_keychain_secret", lambda service: None)
