@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import socket
+import subprocess
+import threading
 import time
 from dataclasses import dataclass
 from typing import Any
@@ -50,6 +53,58 @@ def route_label(model_cfg: ModelConfig) -> str:
 _PRIMARY_RETRY_MINUTES = 5
 _primary_down_until: dict[str, float] = {}
 
+# A model with ``start_app`` whose server refuses connections gets its app
+# opened, at most once per _APP_START_RETRY_MINUTES, and the call waits up
+# to _APP_START_WAIT_SECONDS for the server to accept connections.
+_APP_START_WAIT_SECONDS = 60
+_APP_START_RETRY_MINUTES = 5
+_app_start_lock = threading.Lock()
+_app_started_at: dict[str, float] = {}
+
+
+def _server_accepts(base_url: str, timeout: float = 1.0) -> bool:
+    """True if something accepts TCP connections at ``base_url``'s host and port."""
+    parsed = urlparse(base_url)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        with socket.create_connection((parsed.hostname or "localhost", port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _start_app_and_wait(model_cfg: ModelConfig) -> bool:
+    """Open ``start_app`` if its server is down. True when a retry is worth it.
+
+    Returns True when the server accepts connections after this call or
+    another thread just opened the app; False when the server was already
+    up (so the failure has another cause), the app was opened too recently,
+    or the server did not come up in time.
+    """
+    app, url = model_cfg.start_app, model_cfg.base_url
+    with _app_start_lock:
+        if _server_accepts(url):
+            started = _app_started_at.get(app)
+            return started is not None and time.time() - started < _APP_START_WAIT_SECONDS + 5
+        started = _app_started_at.get(app)
+        if started is not None and time.time() - started < _APP_START_RETRY_MINUTES * 60:
+            return False
+        _app_started_at[app] = time.time()
+        logger.warning("llm: %s refuses connections, opening the %s app", url, app)
+        try:
+            subprocess.run(["open", "-a", app], capture_output=True, timeout=15, check=False)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("llm: opening %s failed: %s", app, exc)
+            return False
+        deadline = time.monotonic() + _APP_START_WAIT_SECONDS
+        while time.monotonic() < deadline:
+            if _server_accepts(url):
+                logger.info("llm: %s accepts connections again", url)
+                return True
+            time.sleep(1)
+        logger.warning("llm: %s still refuses connections %ds after opening %s",
+                       url, _APP_START_WAIT_SECONDS, app)
+        return False
 
 
 @dataclass
@@ -99,7 +154,7 @@ def call_llm(
         for model_cfg in chain:
             route = route_label(model_cfg)
             try:
-                resp = _call_model(model_cfg, stage, messages=messages, tools=tools, json_mode=json_mode)
+                resp = _call_starting_app(model_cfg, stage, messages=messages, tools=tools, json_mode=json_mode)
             except Exception as exc:  # noqa: BLE001
                 attempts.append((route, exc))
                 error = exc
@@ -118,6 +173,27 @@ def call_llm(
         alerts.report(cfg, stage, attempts)
     assert error is not None
     raise error
+
+
+def _call_starting_app(
+    model_cfg: ModelConfig,
+    stage: str,
+    *,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None,
+    json_mode: bool,
+) -> Any:
+    """``_call_model``, opening ``start_app`` and retrying once if its server is down."""
+    try:
+        return _call_model(model_cfg, stage, messages=messages, tools=tools, json_mode=json_mode)
+    except Exception as exc:  # noqa: BLE001
+        if not (
+            model_cfg.start_app and model_cfg.base_url
+            and alerts.describe(exc) == alerts.UNREACHABLE
+            and _start_app_and_wait(model_cfg)
+        ):
+            raise
+    return _call_model(model_cfg, stage, messages=messages, tools=tools, json_mode=json_mode)
 
 
 def _call_model(

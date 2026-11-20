@@ -123,6 +123,7 @@ api_key = ""
 api_key_env = ""
 extra_headers = {}
 extra_params = { think = false }
+start_app = "Ollama"                # open the menu-bar app if its server is down
 ```
 
 How it behaves:
@@ -131,6 +132,7 @@ How it behaves:
 2. After the primary fails, calls for the next 5 minutes skip it and go straight to the fallback. The first call after that tries the primary again, so a hanging gateway delays at most one call every 5 minutes, and recovery is noticed within 5 minutes.
 3. If the fallback raises too, the call fails as it would without a fallback, and the stage uses its no-LLM fallback.
 
+`start_app` names a macOS app that runs the model's server, such as the Ollama menu-bar app. When a call to the model fails because nothing accepts connections at its `base_url`, OpenChronicle runs `open -a <start_app>`, waits up to 60 seconds for the server to accept connections, and sends the same request once more. Only a refused connection opens the app: if the server accepts connections, the failure has another cause and the app is left alone. The app is opened at most once every 5 minutes, and calls from several stages at once share one start. The first call after a start also waits for the model to load. The app keeps running afterwards; Ollama unloads an idle model after a few minutes.
 
 The fallback section inherits from `[models.default]` like a stage does, so clear any gateway settings it should not use. Only one level is followed: a fallback's own `fallback` is ignored, as is a fallback that names the primary's own route. A stage without `fallback` never falls back; `fallback = ""` turns off one inherited from the default. Each attempt is reported to `[alerts]`.
 

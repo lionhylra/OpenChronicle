@@ -215,6 +215,125 @@ def test_alert_separates_stages_with_and_without_a_fallback(env, monkeypatch) ->
     assert "Calls for classifier fail with nothing to answer them" in msg
 
 
+# ─── start_app ──────────────────────────────────────────────────────────────
+
+OLLAMA_APP = ModelConfig(**{**OLLAMA.__dict__, "start_app": "Ollama"})
+REFUSED = ConnectionError("[Errno 61] Connection refused")
+
+
+@pytest.fixture
+def app_env(env, monkeypatch: pytest.MonkeyPatch):
+    clock, sent = env
+    llm_mod._app_started_at.clear()
+    opened: list[list[str]] = []
+    server = {"up": False}
+
+    def fake_run(cmd, **kwargs):
+        opened.append(cmd)
+        server["up"] = True
+
+    monkeypatch.setattr(llm_mod.subprocess, "run", fake_run)
+    monkeypatch.setattr(llm_mod, "_server_accepts", lambda url, timeout=1.0: server["up"])
+    monkeypatch.setattr(llm_mod.time, "sleep", lambda s: None)
+    monkeypatch.setattr(llm_mod, "_APP_START_WAIT_SECONDS", 0.05)
+    yield clock, sent, opened, server
+    llm_mod._app_started_at.clear()
+
+
+class _Refusing(_Litellm):
+    """Fake litellm whose Ollama calls are refused while the fake server is down."""
+
+    def __init__(self, monkeypatch, server) -> None:
+        super().__init__(monkeypatch)
+        self.server = server
+
+    def __call__(self, **kwargs):
+        if kwargs.get("api_base") == "http://localhost:11434" and not self.server["up"]:
+            self.calls.append(kwargs)
+            raise REFUSED
+        return super().__call__(**kwargs)
+
+
+def test_refused_fallback_opens_the_app_and_retries(app_env, monkeypatch) -> None:
+    clock, sent, opened, server = app_env
+    fake = _Refusing(monkeypatch, server)
+    fake.errors["https://api.portkey.ai/v1"] = BUDGET
+    cfg = _cfg(default=PORTKEY, timeline=PORTKEY, ollama=OLLAMA_APP)
+
+    assert llm_mod.call_llm(cfg, "timeline", messages=MSGS) == "answer from http://localhost:11434"
+    assert opened == [["open", "-a", "Ollama"]]
+    assert [c["api_base"] for c in fake.calls] == [
+        "https://api.portkey.ai/v1", "http://localhost:11434", "http://localhost:11434",
+    ]
+    clock.advance(11)
+    llm_mod.call_llm(cfg, "timeline", messages=MSGS)
+    assert all("Ollama unavailable" not in t for t, _ in sent)
+
+
+def test_app_is_not_opened_when_the_server_is_up(app_env, monkeypatch) -> None:
+    _, _, opened, server = app_env
+    server["up"] = True
+    fake = _Litellm(monkeypatch)
+    fake.errors["http://localhost:11434"] = TimeoutError("Request timed out")
+    cfg = _cfg(default=OLLAMA_APP, timeline=OLLAMA_APP)
+    with pytest.raises(TimeoutError):
+        llm_mod.call_llm(cfg, "timeline", messages=MSGS)
+    assert opened == []
+
+
+def test_app_is_opened_at_most_once_per_five_minutes(app_env, monkeypatch) -> None:
+    clock, _, opened, server = app_env
+
+    def fake_run(cmd, **kwargs):  # the app opens but its server never comes up
+        opened.append(cmd)
+
+    monkeypatch.setattr(llm_mod.subprocess, "run", fake_run)
+    fake = _Refusing(monkeypatch, server)
+    cfg = _cfg(default=OLLAMA_APP, timeline=OLLAMA_APP)
+
+    for _ in range(3):
+        with pytest.raises(ConnectionError):
+            llm_mod.call_llm(cfg, "timeline", messages=MSGS)
+        clock.advance(2)
+    assert len(opened) == 1
+    clock.advance(4)
+    with pytest.raises(ConnectionError):
+        llm_mod.call_llm(cfg, "timeline", messages=MSGS)
+    assert len(opened) == 2
+
+
+def test_model_without_start_app_never_opens_anything(app_env, monkeypatch) -> None:
+    _, _, opened, server = app_env
+    _Refusing(monkeypatch, server)
+    cfg = _cfg(default=OLLAMA, timeline=OLLAMA)
+    with pytest.raises(ConnectionError):
+        llm_mod.call_llm(cfg, "timeline", messages=MSGS)
+    assert opened == []
+
+
+def test_success_before_the_threshold_sends_nothing(env, monkeypatch) -> None:
+    clock, sent = env
+    fake = _Litellm(monkeypatch)
+    fake.errors["https://api.portkey.ai/v1"] = BUDGET
+    cfg = _cfg(default=PORTKEY, timeline=PORTKEY, ollama=OLLAMA)
+    llm_mod.call_llm(cfg, "timeline", messages=MSGS)
+    clock.advance(6)
+    fake.errors.clear()
+    llm_mod.call_llm(cfg, "timeline", messages=MSGS)
+    assert sent == []
+
+
+def test_disabled_alerts_send_nothing(env, monkeypatch) -> None:
+    clock, sent = env
+    fake = _Litellm(monkeypatch)
+    fake.errors["https://api.portkey.ai/v1"] = BUDGET
+    cfg = Config(models={"default": PORTKEY, "ollama": OLLAMA}, alerts=AlertsConfig(enabled=False))
+    for _ in range(4):
+        llm_mod.call_llm(cfg, "timeline", messages=MSGS)
+        clock.advance(6)
+    assert sent == []
+
+
 @pytest.mark.parametrize(
     ("error", "kind"),
     [

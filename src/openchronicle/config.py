@@ -26,6 +26,10 @@ class ModelConfig:
     # Name of another [models.<name>] section to call when a call to this
     # model raises. One level only: the fallback's own fallback is ignored.
     fallback: str = ""
+    # macOS app to open (`open -a <app>`) when a call fails because nothing
+    # accepts connections at base_url, e.g. "Ollama" for the menu-bar app.
+    # The call is retried once after the server starts accepting them.
+    start_app: str = ""
 
 
 @dataclass
@@ -236,6 +240,7 @@ api_key_env = "OPENAI_API_KEY"
 # extra_headers = {"X-Custom-Header" = "value"}  # forwarded to every litellm call
 # extra_params = {think = false}                  # extra litellm.completion kwargs
 # fallback = "local"    # [models.local] answers a call when this model's call raises
+# start_app = "Ollama"  # macOS app to open when nothing accepts connections at base_url
 
 [models.compact]
 # Accuracy-sensitive — match or exceed the default.
