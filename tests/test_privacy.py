@@ -320,3 +320,12 @@ def test_scrub_keeps_the_age_of_rewritten_captures(ac_root: Path) -> None:
     os.utime(target, (1_000_000_000, 1_000_000_000))
     privacy_scrub.run(privacy.get_filter(PrivacyConfig()), apply=True)
     assert int(target.stat().st_mtime) == 1_000_000_000
+
+
+def test_default_skip_covers_password_managers_and_autofill_settings() -> None:
+    f = _filter()
+    assert f.skip_reason(bundle_id="com.1password.1password") == "skip_bundle_ids"
+    assert f.skip_reason(bundle_id="com.apple.Passwords") == "skip_bundle_ids"
+    assert f.skip_reason(title="AutoFill") == "skip_title_patterns"
+    assert f.skip_reason(title="AutoFill & Passwords") == "skip_title_patterns"
+    assert f.skip_reason(title="AutoFill tips - Notes") is None

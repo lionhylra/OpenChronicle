@@ -183,7 +183,8 @@ skip_bundle_ids = ["com.1password.*", "com.agilebits.onepassword*", "com.bitward
                    "com.apple.keychainaccess", "com.apple.Passwords", "org.keepassxc.keepassxc",
                    "com.lastpass.*", "com.dashlane.*"]
 skip_app_names = []
-skip_title_patterns = ["*incognito*", "*private browsing*", "*inprivate*"]
+skip_title_patterns = ["*incognito*", "*private browsing*", "*inprivate*",
+                       "AutoFill", "AutoFill & Passwords"]
 skip_url_patterns = []                  # e.g. ["https://*.mybank.example/*"]
 redact = ["card", "aws_access_key", "github_token", "slack_token", "api_key",
           "jwt", "bearer_token", "private_key", "secret_assignment"]   # "email" is also available

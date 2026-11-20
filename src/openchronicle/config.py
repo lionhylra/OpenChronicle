@@ -65,8 +65,15 @@ class PrivacyConfig:
         "com.dashlane.*",
     )
     skip_app_names: tuple[str, ...] = ()
-    # Private browsing windows are never captured.
-    skip_title_patterns: tuple[str, ...] = ("*incognito*", "*private browsing*", "*inprivate*")
+    # Private browsing windows and the AutoFill settings (Safari's AutoFill
+    # pane, System Settings' AutoFill & Passwords) are never captured.
+    skip_title_patterns: tuple[str, ...] = (
+        "*incognito*",
+        "*private browsing*",
+        "*inprivate*",
+        "AutoFill",
+        "AutoFill & Passwords",
+    )
     skip_url_patterns: tuple[str, ...] = ()
     # Built-in redactors to apply (see capture/privacy.py for the names).
     # `email` is available but off by default because names and addresses
