@@ -22,6 +22,9 @@ build/
 resources/mac-ax-helper
 resources/mac-ax-watcher
 
+# Personal notes for Claude Code on one machine
+CLAUDE.local.md
+
 # Local OpenChronicle data (only if symlinked into the repo for dev)
 .openchronicle/
 
