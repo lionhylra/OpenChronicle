@@ -135,8 +135,10 @@ Force-end is also called on daemon shutdown and on the 23:55 safety net, so a se
 ## On-disk state
 
 ```
+~/.config/openchronicle/
+└── config.toml               # single source of truth for runtime config
+
 ~/.openchronicle/
-├── config.toml               # single source of truth for runtime config
 ├── .pid                      # daemon PID; absence ⇒ stopped
 ├── .paused                   # sentinel — capture skips while present
 ├── index.db                  # SQLite WAL; entries / files / timeline_blocks / sessions
@@ -164,7 +166,7 @@ src/openchronicle/
 ├── cli.py                    # Typer entry point
 ├── daemon.py                 # Async task orchestration
 ├── config.py                 # TOML loader, per-stage ModelConfig inheritance
-├── paths.py                  # ~/.openchronicle/* paths
+├── paths.py                  # ~/.openchronicle/* and config paths
 ├── logger.py                 # Rotating file sinks per component
 ├── capture/
 │   ├── watcher.py            # Spawns mac-ax-watcher, parses JSONL

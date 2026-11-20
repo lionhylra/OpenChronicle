@@ -261,7 +261,7 @@ Full nuke including config:
 
 ```bash
 openchronicle stop
-rm -rf ~/.openchronicle
+rm -rf ~/.openchronicle ~/.config/openchronicle
 openchronicle start                # recreates config.toml with defaults
 ```
 

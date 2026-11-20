@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 from pathlib import Path
 
 import pytest
@@ -18,6 +17,14 @@ def ac_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
     paths.ensure_dirs()
     return root
+
+
+@pytest.fixture(autouse=True)
+def isolated_config_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Point $XDG_CONFIG_HOME at a temporary folder so the user's config is never read."""
+    xdg = tmp_path / "xdg-config"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(xdg))
+    return xdg
 
 
 @pytest.fixture(autouse=True)

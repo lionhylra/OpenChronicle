@@ -1,6 +1,6 @@
 # Configuration
 
-Runtime config lives at `~/.openchronicle/config.toml` (or `$OPENCHRONICLE_ROOT/config.toml`). It's created with sensible defaults the first time you run `openchronicle status`.
+Runtime config lives at `~/.config/openchronicle/config.toml`, or `$XDG_CONFIG_HOME/openchronicle/config.toml` when `XDG_CONFIG_HOME` is set. It's created there with sensible defaults the first time you run `openchronicle status`. The config is kept apart from the data folder (`~/.openchronicle`), so it can live in a dotfiles repository without the captures and memory files. When that file does not exist and `~/.openchronicle/config.toml` does, OpenChronicle reads `~/.openchronicle/config.toml` instead; move that file to `~/.config/openchronicle/` to keep the config apart from the data. With `OPENCHRONICLE_ROOT` set, the config is `$OPENCHRONICLE_ROOT/config.toml`.
 
 View the resolved config any time with:
 
@@ -329,7 +329,8 @@ The script compiles `resources/alerts-app/OpenChronicleAlerts.swift`, renders th
 
 ## Environment overrides
 
-- `OPENCHRONICLE_ROOT=/some/path` — move `~/.openchronicle/` entirely. Good for tests, throwaway envs, or separating work and personal memory.
+- `OPENCHRONICLE_ROOT=/some/path` moves `~/.openchronicle/` entirely, and the config with it: OpenChronicle reads `/some/path/config.toml`. Good for tests, throwaway envs, or separating work and personal memory.
+- `XDG_CONFIG_HOME=/some/path` moves the config to `/some/path/openchronicle/config.toml`.
 - `OPENAI_API_KEY` (or whichever `api_key_env` you set) — picked up at runtime.
 
 ## Validating changes
