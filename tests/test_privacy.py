@@ -83,6 +83,15 @@ def test_secret_assignment_keeps_the_name() -> None:
     assert f.redact_text("password = hunter2hunter2") == "password = [REDACTED:secret_assignment]"
 
 
+def test_secret_assignment_matches_names_with_a_prefix() -> None:
+    f = _filter()
+    for name in ("client_secret", "AWS_SECRET_ACCESS_KEY", "OPENAI_API_KEY", "DB_PASSWORD"):
+        assert f.redact_text(f"export {name}=abc123def456") == (
+            f"export {name}=[REDACTED:secret_assignment]"
+        )
+    assert f.redact_text("max_tokens=4096000") == "max_tokens=4096000"
+
+
 def test_email_is_off_by_default_and_available_on_request() -> None:
     text = "mail me at jo@example.com"
     assert _filter().redact_text(text) == text

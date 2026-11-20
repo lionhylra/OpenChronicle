@@ -84,8 +84,10 @@ _BUILTINS: dict[str, tuple[str, _Validator | None]] = {
         None,
     ),
     "secret_assignment": (
-        r"(?i)\b(?P<keep>(?:api[_-]?key|secret(?:[_-]?key)?|access[_-]?token|auth[_-]?token"
-        r"|token|password|passwd|pwd)[\"']?\s*[:=]\s*[\"']?)(?!\[)[^\s\"',;]{6,}",
+        # The name may carry a prefix, as in OPENAI_API_KEY or client_secret.
+        r"(?i)(?<![A-Za-z0-9])(?P<keep>[A-Za-z0-9_.-]*?(?:api[_-]?key|access[_-]?key"
+        r"|secret(?:[_-]?key)?|access[_-]?token|auth[_-]?token|token|password|passwd|pwd)"
+        r"[\"']?\s*[:=]\s*[\"']?)(?!\[)[^\s\"',;]{6,}",
         None,
     ),
     "email": (r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", None),
