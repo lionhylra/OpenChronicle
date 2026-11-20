@@ -7,9 +7,11 @@ import os
 import time
 from dataclasses import dataclass
 from typing import Any
+from urllib.parse import urlparse
 
-from ..config import Config, resolve_api_key
+from ..config import Config, ModelConfig, resolve_api_key
 from ..logger import get
+from . import alerts
 
 logger = get("openchronicle.writer")
 
@@ -26,6 +28,28 @@ def _base_litellm_kwargs(model_cfg) -> dict[str, Any]:
     if model_cfg.extra_params:
         kwargs.update(model_cfg.extra_params)
     return kwargs
+
+
+def route_label(model_cfg: ModelConfig) -> str:
+    """Where a model's calls go, as named in alerts: Portkey, Ollama or a host."""
+    if model_cfg.model.startswith(("ollama/", "ollama_chat/")):
+        return "Ollama"
+    host = urlparse(model_cfg.base_url).netloc if model_cfg.base_url else ""
+    if "portkey" in host:
+        return "Portkey"
+    if host:
+        return host
+    return model_cfg.model.split("/", 1)[0]
+
+
+# While a stage's primary route is failing and the stage has a fallback,
+# calls skip the primary and go straight to the fallback, retrying the
+# primary once this many minutes have passed since its last failure. A
+# hanging gateway then delays at most one call in that time, and the
+# retries are what notice the primary has recovered.
+_PRIMARY_RETRY_MINUTES = 5
+_primary_down_until: dict[str, float] = {}
+
 
 
 @dataclass
@@ -48,14 +72,64 @@ def call_llm(
 ) -> Any:
     """Invoke litellm for the given stage. Returns the raw ModelResponse.
 
+    If the stage's model sets ``fallback`` and its call raises, the same
+    request goes to the ``[models.<fallback>]`` model; while the primary
+    keeps failing it is skipped and retried every
+    ``_PRIMARY_RETRY_MINUTES``. Every attempt's outcome goes to ``alerts``.
+    Raises the last error when no model answers.
+
     Respects OPENCHRONICLE_LLM_MOCK=1 for tests: returns a minimal stub.
     """
     if os.environ.get("OPENCHRONICLE_LLM_MOCK") == "1":
         return _mock_response(stage, messages, tools, json_mode)
 
+    primary = cfg.model_for(stage)
+    fallback = cfg.models.get(primary.fallback) if primary.fallback else None
+    if fallback is not None and route_label(fallback) == route_label(primary):
+        fallback = None
+    chain = [primary] + ([fallback] if fallback else [])
+
+    primary_route = route_label(primary)
+    if fallback and time.time() < _primary_down_until.get(primary_route, 0.0):
+        chain = [fallback]
+
+    attempts: list[tuple[str, BaseException | None]] = []
+    error: BaseException | None = None
+    try:
+        for model_cfg in chain:
+            route = route_label(model_cfg)
+            try:
+                resp = _call_model(model_cfg, stage, messages=messages, tools=tools, json_mode=json_mode)
+            except Exception as exc:  # noqa: BLE001
+                attempts.append((route, exc))
+                error = exc
+                if model_cfg is primary and fallback is not None:
+                    _primary_down_until[route] = time.time() + _PRIMARY_RETRY_MINUTES * 60
+                    logger.warning(
+                        "llm stage=%s: %s failed (%s), trying %s",
+                        stage, route, type(exc).__name__, route_label(fallback),
+                    )
+                continue
+            attempts.append((route, None))
+            if model_cfg is primary:
+                _primary_down_until.pop(route, None)
+            return resp
+    finally:
+        alerts.report(cfg, stage, attempts)
+    assert error is not None
+    raise error
+
+
+def _call_model(
+    model_cfg: ModelConfig,
+    stage: str,
+    *,
+    messages: list[dict[str, Any]],
+    tools: list[dict[str, Any]] | None,
+    json_mode: bool,
+) -> Any:
     import litellm  # imported lazily to keep CLI startup fast
 
-    model_cfg = cfg.model_for(stage)
     kwargs = _base_litellm_kwargs(model_cfg)
     kwargs["messages"] = messages
     if tools:

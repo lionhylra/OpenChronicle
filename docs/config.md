@@ -107,6 +107,33 @@ Things to check before trusting a local setup:
 - **A stage that switches to Ollama while `[models.default]` points at a gateway** inherits the gateway's `base_url`, `api_key` and `extra_headers`. Set `base_url` to the Ollama server, `api_key = ""`, `api_key_env = ""` and `extra_headers = {}` in that stage.
 - **Speed.** The timeline stage gets one call per active minute, so a call has to finish well inside a minute or the timeline falls behind. Time a few real prompts before switching; prompt processing, not output, is usually the bulk of a local call.
 
+### Fallback model (`fallback`)
+
+A model can name another `[models.<name>]` section as its `fallback`. When a call to the model raises (a rejected key, a used-up budget, rate limiting, an unreachable server), the same request goes to the fallback model. A common setup keeps a gateway first and a local Ollama model second:
+
+```toml
+[models.timeline]
+model = "openai/claude-haiku-4-5"   # through the gateway in [models.default]
+fallback = "ollama"
+
+[models.ollama]                     # not a stage; only used as a fallback
+model = "ollama_chat/qwen2.5:14b"
+base_url = "http://localhost:11434"
+api_key = ""
+api_key_env = ""
+extra_headers = {}
+extra_params = { think = false }
+```
+
+How it behaves:
+
+1. A call goes to the stage's model first. If that call raises, the same request goes to the fallback, and the fallback's answer is returned.
+2. After the primary fails, calls for the next 5 minutes skip it and go straight to the fallback. The first call after that tries the primary again, so a hanging gateway delays at most one call every 5 minutes, and recovery is noticed within 5 minutes.
+3. If the fallback raises too, the call fails as it would without a fallback, and the stage uses its no-LLM fallback.
+
+
+The fallback section inherits from `[models.default]` like a stage does, so clear any gateway settings it should not use. Only one level is followed: a fallback's own `fallback` is ignored, as is a fallback that names the primary's own route. A stage without `fallback` never falls back; `fallback = ""` turns off one inherited from the default. Each attempt is reported to `[alerts]`.
+
 ## `[capture]`
 
 ```toml
@@ -232,6 +259,26 @@ port = 8742
 - `streamable-http` — default. Served at `http://<host>:<port>/mcp`.
 - `sse` — legacy. Still works but deprecated.
 - `stdio` — don't set this in the daemon config; stdio is for per-client spawns via `openchronicle mcp`.
+
+## `[alerts]`
+
+```toml
+[alerts]
+enabled = true          # macOS notification when an LLM route keeps failing
+after_minutes = 10      # failing this long with no success before the first alert
+repeat_hours = 24       # repeat the alert this often while the failures last
+```
+
+When an LLM route fails, OpenChronicle carries on quietly: a stage with a `fallback` uses its fallback model, and a stage without one stores only app names and window titles. `openchronicle status` still reports healthy either way. The alert makes the failure visible.
+
+A route is where calls go: `Portkey` for a Portkey `base_url`, `Ollama` for an `ollama/` or `ollama_chat/` model, otherwise the `base_url` host or the model's provider prefix. Per route:
+
+1. Each attempt in a call reports its outcome. The first failure after a success starts a failure streak.
+2. When a failure arrives and the streak has lasted at least `after_minutes`, OpenChronicle shows a macOS notification naming the route, the kind of failure (a used-up budget, a rejected API key, rate limiting, an unreachable server, or the exception type), and for each affected stage either the route that answered its calls instead or that nothing answered them, so that step runs without an LLM.
+3. While the streak lasts, the notification repeats at most once every `repeat_hours`. A failing primary with a fallback is retried every 5 minutes, which keeps reporting failures, so the daily repeat arrives even when every call is answered by the fallback.
+4. The first success on the route after a notification shows a "working again" notification and ends the streak.
+
+A notification never contains prompt or screen content. Streaks live in memory, so a daemon restart starts afresh, and a CLI command or script that calls the LLM tracks its own. Times are wall-clock, so time asleep counts towards `repeat_hours`. Notifications are sent with `osascript`, so macOS lists them under Script Editor; if no banner appears, check that Script Editor is allowed to send notifications in System Settings → Notifications.
 
 ## Environment overrides
 

@@ -23,6 +23,9 @@ class ModelConfig:
     # to turn off an Ollama model's thinking. Like extra_headers, a stage
     # that sets it replaces the default's dict rather than merging.
     extra_params: dict[str, Any] = field(default_factory=dict)
+    # Name of another [models.<name>] section to call when a call to this
+    # model raises. One level only: the fallback's own fallback is ignored.
+    fallback: str = ""
 
 
 @dataclass
@@ -134,6 +137,17 @@ class MCPConfig:
 
 
 @dataclass
+class AlertsConfig:
+    # Show a macOS notification once calls to an LLM route (Portkey, Ollama,
+    # another host) have kept failing for after_minutes with no success in
+    # between, repeat it every repeat_hours while the failures last, and
+    # show another when the route works again.
+    enabled: bool = True
+    after_minutes: int = 10
+    repeat_hours: int = 24
+
+
+@dataclass
 class Config:
     models: dict[str, ModelConfig] = field(default_factory=dict)
     capture: CaptureConfig = field(default_factory=CaptureConfig)
@@ -145,6 +159,7 @@ class Config:
     memory: MemoryConfig = field(default_factory=MemoryConfig)
     search: SearchConfig = field(default_factory=SearchConfig)
     mcp: MCPConfig = field(default_factory=MCPConfig)
+    alerts: AlertsConfig = field(default_factory=AlertsConfig)
 
     def model_for(self, stage: str) -> ModelConfig:
         """Return stage config (already inherited from default at build time)."""
@@ -206,6 +221,7 @@ def load(path: Path | None = None) -> Config:
         memory=_build_dataclass(MemoryConfig, _as_dict(raw.get("memory"))),
         search=_build_dataclass(SearchConfig, _as_dict(raw.get("search"))),
         mcp=_build_dataclass(MCPConfig, _as_dict(raw.get("mcp"))),
+        alerts=_build_dataclass(AlertsConfig, _as_dict(raw.get("alerts"))),
     )
 
 
@@ -219,6 +235,7 @@ api_key_env = "OPENAI_API_KEY"
 # api_key = ""          # overrides api_key_env if set
 # extra_headers = {"X-Custom-Header" = "value"}  # forwarded to every litellm call
 # extra_params = {think = false}                  # extra litellm.completion kwargs
+# fallback = "local"    # [models.local] answers a call when this model's call raises
 
 [models.compact]
 # Accuracy-sensitive — match or exceed the default.
@@ -293,6 +310,11 @@ auto_start = true                 # run an always-on MCP server inside the daemo
 transport = "streamable-http"     # "streamable-http" | "sse" (deprecated 2026-04-01) | "stdio"
 host = "127.0.0.1"                # bind address; keep localhost-only by default
 port = 8742
+
+[alerts]
+enabled = true                    # macOS notification when an LLM route keeps failing
+after_minutes = 10                # failing this long with no success before the first alert
+repeat_hours = 24                 # repeat the alert this often while the failures last
 """
 
 

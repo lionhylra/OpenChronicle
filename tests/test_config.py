@@ -135,6 +135,14 @@ extra_params = {}
     assert cfg.model_for("classifier").extra_params == {}
 
 
+def test_alerts_section_loaded(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text("[alerts]\nenabled = false\nafter_minutes = 20\n")
+    cfg = config.load(path)
+    assert cfg.alerts.enabled is False
+    assert cfg.alerts.after_minutes == 20
+    assert config.load(tmp_path / "missing.toml").alerts.after_minutes == 10
+
 
 def test_extra_headers_defaults_to_empty(tmp_path: Path) -> None:
     cfg = config.load(tmp_path / "missing.toml")
