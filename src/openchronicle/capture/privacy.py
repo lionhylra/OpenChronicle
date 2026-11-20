@@ -43,10 +43,33 @@ def _luhn_ok(candidate: str) -> bool:
     return total % 10 == 0
 
 
+_CARD_GROUPS = (
+    re.compile(r"\d{13,19}"),
+    re.compile(r"\d{4}([ -])\d{4}(?:\1\d{4}){1,2}(?:\1\d{1,4})?"),
+    re.compile(r"\d{4}([ -])\d{6}\1\d{4,5}"),
+)
+
+
+def _card_ok(candidate: str) -> bool:
+    """A card number has a real network prefix, card-style grouping and a valid checksum.
+
+    The prefix and grouping checks keep dates, order numbers and long IDs that
+    only pass the checksum by chance (about one in ten) from being masked.
+    """
+    if not any(g.fullmatch(candidate) for g in _CARD_GROUPS):
+        return False
+    digits = re.sub(r"\D", "", candidate)
+    if digits[0] not in "23456":
+        return False
+    if digits[0] == "2" and not 2221 <= int(digits[:4]) <= 2720:
+        return False
+    return _luhn_ok(digits)
+
+
 # name -> (regex, validator). A regex may name a group `keep`: that part of the
 # match is preserved and only the rest is replaced.
 _BUILTINS: dict[str, tuple[str, _Validator | None]] = {
-    "card": (r"(?<![\d-])(?:\d[ -]?){12,18}\d(?![\d-])", _luhn_ok),
+    "card": (r"(?<![\d-])(?:\d[ -]?){12,18}\d(?![\d-])", _card_ok),
     "aws_access_key": (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", None),
     "github_token": (
         r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})\b",
@@ -62,7 +85,7 @@ _BUILTINS: dict[str, tuple[str, _Validator | None]] = {
     ),
     "secret_assignment": (
         r"(?i)\b(?P<keep>(?:api[_-]?key|secret(?:[_-]?key)?|access[_-]?token|auth[_-]?token"
-        r"|token|password|passwd|pwd)[\"']?\s*[:=]\s*[\"']?)(?!\[REDACTED)[^\s\"',;]{6,}",
+        r"|token|password|passwd|pwd)[\"']?\s*[:=]\s*[\"']?)(?!\[)[^\s\"',;]{6,}",
         None,
     ),
     "email": (r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", None),

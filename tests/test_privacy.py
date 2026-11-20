@@ -45,6 +45,15 @@ def test_card_number_needs_a_valid_luhn_checksum() -> None:
     assert f.redact_text(f"pay {VALID_CARD} now") == "pay [REDACTED:card] now"
     assert f.redact_text(f"order {INVALID_CARD}") == f"order {INVALID_CARD}"
     assert f.redact_text("built 2026-04-22 at 14:00") == "built 2026-04-22 at 14:00"
+    assert f.redact_text("4111-1111-1111-1111") == "[REDACTED:card]"
+    assert f.redact_text("378282246310005") == "[REDACTED:card]"
+    assert f.redact_text("3782 822463 10005") == "[REDACTED:card]"
+
+
+def test_ids_that_only_pass_the_checksum_are_not_cards() -> None:
+    f = _filter()
+    for text in ("20260618-1648-158531", "1794195326147069", "20260909-1815-87259"):
+        assert f.redact_text(text) == text
 
 
 def test_token_kinds_are_masked() -> None:
@@ -62,6 +71,7 @@ def test_token_kinds_are_masked() -> None:
 
 def test_secret_assignment_keeps_the_name() -> None:
     f = _filter()
+    assert f.redact_text("Password:  [value omitted]") == "Password:  [value omitted]"
     assert f.redact_text("password = hunter2hunter2") == "password = [REDACTED:secret_assignment]"
 
 
