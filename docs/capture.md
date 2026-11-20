@@ -145,6 +145,29 @@ If `captures_fts` falls out of sync (e.g. capture worker crashed mid-write, or t
 openchronicle rebuild-captures-index
 ```
 
+## Privacy filter
+
+Every capture passes through a filter before it is written, so sensitive text never reaches the buffer file, the search index, the LLM prompts or the memory files. The filter is configured in `[capture.privacy]` (see [config](config.md#captureprivacy)) and has two layers.
+
+**Skip rules** drop the whole capture. The scheduler checks the window's bundle ID, app name and title right after reading the window identity, before the AX tree is read and before any screenshot is taken. It checks again after parsing, this time including the page URL. A skipped capture leaves nothing behind except a log line that names the rule, never the matched value. By default, password managers (1Password, Bitwarden, Keychain Access, Passwords, KeePassXC, LastPass, Dashlane) and private browsing windows (a title containing "incognito", "private browsing" or "inprivate") are skipped.
+
+**Redaction** replaces text that looks like a secret with `[REDACTED:<kind>]` in every string of the capture that is kept: the window title, the focused element, `visible_text`, the URL and the whole `ax_tree`. The built-in kinds are `card` (13 to 19 digits that pass the Luhn check), `aws_access_key`, `github_token`, `slack_token`, `api_key` (`sk-...`), `jwt`, `bearer_token`, `private_key`, `secret_assignment` (a value after `password=`, `token:` and similar, with the name kept) and `email`. All are on by default except `email`. A capture that needed redaction gets a `privacy.redacted` field with the count per kind, and its screenshot is removed because an image cannot be checked for text.
+
+Skipped apps are also removed from the `apps` list of the AX tree when they are open but not in front.
+
+### Limits
+
+Redaction finds text with a fixed shape. It cannot find a name, an address or a medical detail written in a sentence; use skip rules for the apps and sites where those appear. The filter only sees what is on screen as text, so it does not read text inside an image. Log files are not filtered, except that a skipped capture never logs its window title.
+
+### Cleaning data that was recorded earlier
+
+`openchronicle scrub` applies the same rules to what is already stored: the capture buffer and its search index, the timeline blocks and the memory files. Captures that match a skip rule are deleted, and matching text elsewhere is masked. It is a dry run unless you pass `--apply`, and it asks for confirmation before changing anything. Rewritten captures keep their file age, so buffer retention is not restarted. Stop the daemon first, because new captures arrive while it runs.
+
+```bash
+openchronicle scrub            # report what would change
+openchronicle scrub --apply    # change it
+```
+
 ## Pause
 
 ```bash

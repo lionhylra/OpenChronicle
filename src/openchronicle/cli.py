@@ -1026,6 +1026,62 @@ def config() -> None:
     console.print(p.read_text())
 
 
+@app.command("scrub")
+def scrub(
+    apply: bool = typer.Option(
+        False, "--apply", help="Change the data. Without it, only report what would change."
+    ),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Skip confirmation with --apply."),
+) -> None:
+    """Apply the [capture.privacy] rules to data that was recorded before they existed.
+
+    Covers the capture buffer and its search index, the timeline blocks and the
+    memory files. Captures that match a skip rule are deleted; text that matches a
+    redaction rule is masked. Log files are not touched.
+    """
+    from .capture import privacy, privacy_scrub
+
+    _init()
+    cfg = config_mod.load()
+    try:
+        filt = privacy.get_filter(cfg.capture.privacy)
+    except ValueError as exc:
+        console.print(f"[red]{exc}[/red]")
+        raise typer.Exit(2) from exc
+    if not cfg.capture.privacy.enabled:
+        console.print("[yellow][capture.privacy] is disabled; nothing to apply.[/yellow]")
+        raise typer.Exit(0)
+
+    if apply:
+        _warn_if_running()
+        report = privacy_scrub.run(filt, apply=False)
+        if not report.changed_anything:
+            console.print("[green]Nothing to scrub.[/green]")
+            return
+        _print_scrub_report(report)
+        if not _confirm("Apply these changes? This cannot be undone.", yes):
+            console.print("[yellow]Aborted.[/yellow]")
+            raise typer.Exit(1)
+    report = privacy_scrub.run(filt, apply=apply)
+    _print_scrub_report(report)
+    if not apply:
+        console.print("[yellow]Dry run. Re-run with --apply to make these changes.[/yellow]")
+
+
+def _print_scrub_report(report) -> None:
+    verb = "Changed" if report.applied else "Would change"
+    console.print(
+        f"{verb}: {report.captures_deleted} captures deleted, "
+        f"{report.captures_rewritten} captures rewritten "
+        f"(of {report.captures_scanned} scanned, {report.captures_unreadable} unreadable), "
+        f"{report.timeline_blocks_changed} timeline blocks, "
+        f"{report.memory_files_changed} memory files."
+    )
+    if report.redactions:
+        kinds = ", ".join(f"{k}: {v}" for k, v in sorted(report.redactions.items()))
+        console.print(f"Redactions by kind: {kinds}")
+
+
 clean_app = typer.Typer(help="Delete past data. Destructive — use with care.")
 app.add_typer(clean_app, name="clean")
 
