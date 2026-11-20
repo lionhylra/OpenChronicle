@@ -1,0 +1,224 @@
+"""Keep sensitive screen content out of the capture buffer.
+
+Two layers, both driven by ``[capture.privacy]`` in the config:
+
+* Skip rules decide that a whole capture must not be stored (a password
+  manager, a private browsing window, a URL on the user's own list).
+* Redaction replaces text that looks like a secret or a card number with
+  ``[REDACTED:<kind>]`` in every string of the capture that is kept.
+
+The filter runs inside ``capture/scheduler.py`` before a capture is written, so
+the JSON file, the search index, the LLM prompts and the memory files never see
+the original text. ``scrub_capture`` applies the same rules to a capture that is
+already on disk.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import functools
+import json
+import re
+from collections import Counter
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from ..config import PrivacyConfig
+
+_Validator = Callable[[str], bool]
+
+
+def _luhn_ok(candidate: str) -> bool:
+    digits = [int(c) for c in candidate if c.isdigit()]
+    if not 13 <= len(digits) <= 19:
+        return False
+    total = 0
+    for i, d in enumerate(reversed(digits)):
+        if i % 2:
+            d *= 2
+            if d > 9:
+                d -= 9
+        total += d
+    return total % 10 == 0
+
+
+# name -> (regex, validator). A regex may name a group `keep`: that part of the
+# match is preserved and only the rest is replaced.
+_BUILTINS: dict[str, tuple[str, _Validator | None]] = {
+    "card": (r"(?<![\d-])(?:\d[ -]?){12,18}\d(?![\d-])", _luhn_ok),
+    "aws_access_key": (r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b", None),
+    "github_token": (
+        r"\b(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})\b",
+        None,
+    ),
+    "slack_token": (r"\bxox[abprs]-[A-Za-z0-9-]{10,}", None),
+    "api_key": (r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}", None),
+    "jwt": (r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}", None),
+    "bearer_token": (r"(?i)\b(?P<keep>bearer\s+)[A-Za-z0-9._~+/=-]{16,}", None),
+    "private_key": (
+        r"(?s)-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|\Z)",
+        None,
+    ),
+    "secret_assignment": (
+        r"(?i)\b(?P<keep>(?:api[_-]?key|secret(?:[_-]?key)?|access[_-]?token|auth[_-]?token"
+        r"|token|password|passwd|pwd)[\"']?\s*[:=]\s*[\"']?)(?!\[REDACTED)[^\s\"',;]{6,}",
+        None,
+    ),
+    "email": (r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b", None),
+}
+
+BUILTIN_NAMES = tuple(_BUILTINS)
+
+
+@dataclass(frozen=True)
+class _Rule:
+    name: str
+    pattern: re.Pattern[str]
+    validator: _Validator | None = None
+
+    def sub(self, text: str, counts: Counter[str]) -> str:
+        def replace(m: re.Match[str]) -> str:
+            if self.validator is not None and not self.validator(m.group(0)):
+                return m.group(0)
+            counts[self.name] += 1
+            keep = m.groupdict().get("keep") or ""
+            return f"{keep}[REDACTED:{self.name}]"
+
+        return self.pattern.sub(replace, text)
+
+
+class PrivacyFilter:
+    """Compiled form of a ``PrivacyConfig``. Build it with ``get_filter``."""
+
+    def __init__(self, cfg: PrivacyConfig) -> None:
+        self.cfg = cfg
+        rules: list[_Rule] = []
+        for name in cfg.redact:
+            if name not in _BUILTINS:
+                raise ValueError(
+                    f"unknown redactor {name!r} in [capture.privacy].redact; "
+                    f"choose from {', '.join(BUILTIN_NAMES)}"
+                )
+            regex, validator = _BUILTINS[name]
+            rules.append(_Rule(name, re.compile(regex), validator))
+        for i, regex in enumerate(cfg.redact_patterns):
+            try:
+                rules.append(_Rule("custom", re.compile(regex)))
+            except re.error as exc:
+                raise ValueError(
+                    f"invalid regex #{i + 1} in [capture.privacy].redact_patterns: {exc}"
+                ) from exc
+        self._rules = tuple(rules)
+
+    # Skip rules -----------------------------------------------------------
+
+    @staticmethod
+    def _matches(value: str | None, patterns: tuple[str, ...]) -> bool:
+        if not value:
+            return False
+        v = value.lower()
+        return any(fnmatch.fnmatchcase(v, p.lower()) for p in patterns)
+
+    def skip_reason(
+        self,
+        *,
+        bundle_id: str | None = None,
+        app_name: str | None = None,
+        title: str | None = None,
+        url: str | None = None,
+    ) -> str | None:
+        """Name the rule that forbids capturing this window, or None.
+
+        The reason names the rule, never the matched value, so it is safe to log.
+        """
+        c = self.cfg
+        if not c.enabled:
+            return None
+        if self._matches(bundle_id, c.skip_bundle_ids):
+            return "skip_bundle_ids"
+        if self._matches(app_name, c.skip_app_names):
+            return "skip_app_names"
+        if self._matches(title, c.skip_title_patterns):
+            return "skip_title_patterns"
+        if self._matches(url, c.skip_url_patterns):
+            return "skip_url_patterns"
+        return None
+
+    # Redaction ------------------------------------------------------------
+
+    def redact_text(self, text: str, counts: Counter[str] | None = None) -> str:
+        if not self.cfg.enabled or not text:
+            return text
+        counts = counts if counts is not None else Counter()
+        for rule in self._rules:
+            text = rule.sub(text, counts)
+        return text
+
+    def redact_obj(self, obj: Any, counts: Counter[str]) -> Any:
+        """Redact every string inside nested dicts and lists. Keys are left alone."""
+        if isinstance(obj, str):
+            return self.redact_text(obj, counts)
+        if isinstance(obj, dict):
+            return {k: self.redact_obj(v, counts) for k, v in obj.items()}
+        if isinstance(obj, list):
+            return [self.redact_obj(v, counts) for v in obj]
+        return obj
+
+    def apply(self, capture: dict[str, Any]) -> str | None:
+        """Filter a built capture in place.
+
+        Returns the skip reason when the capture must be dropped, otherwise None.
+        When text was redacted the capture gains ``privacy.redacted`` (kind -> count),
+        and its screenshot is removed if the config says so.
+        """
+        if not self.cfg.enabled:
+            return None
+        meta = capture.get("window_meta") or {}
+        reason = self.skip_reason(
+            bundle_id=meta.get("bundle_id"),
+            app_name=meta.get("app_name"),
+            title=meta.get("title"),
+            url=capture.get("url"),
+        )
+        if reason:
+            return reason
+
+        tree = capture.get("ax_tree")
+        if isinstance(tree, dict) and isinstance(tree.get("apps"), list):
+            tree["apps"] = [
+                a
+                for a in tree["apps"]
+                if not (
+                    isinstance(a, dict)
+                    and self.skip_reason(bundle_id=a.get("bundle_id"), app_name=a.get("name"))
+                )
+            ]
+
+        counts: Counter[str] = Counter()
+        for key in list(capture):
+            if key in ("screenshot", "privacy"):
+                continue
+            capture[key] = self.redact_obj(capture[key], counts)
+        if counts:
+            capture["privacy"] = {"redacted": dict(counts)}
+            if self.cfg.drop_screenshot_when_redacted:
+                capture.pop("screenshot", None)
+        return None
+
+
+@functools.lru_cache(maxsize=8)
+def get_filter(cfg: PrivacyConfig) -> PrivacyFilter:
+    return PrivacyFilter(cfg)
+
+
+def scrub_capture(filt: PrivacyFilter, capture: dict[str, Any]) -> str:
+    """Apply the filter to a capture loaded from disk.
+
+    Returns ``"delete"`` when a skip rule matches, ``"rewrite"`` when the capture
+    changed (the caller must save it), or ``"clean"``.
+    """
+    before = json.dumps(capture, sort_keys=True)
+    if filt.apply(capture):
+        return "delete"
+    return "rewrite" if json.dumps(capture, sort_keys=True) != before else "clean"

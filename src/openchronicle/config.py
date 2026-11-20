@@ -35,6 +35,71 @@ class ModelConfig:
     start_app: str = ""
 
 
+def _as_tuple(value: Any) -> tuple:
+    if isinstance(value, str):
+        return (value,)
+    return tuple(value or ())
+
+
+@dataclass(frozen=True)
+class PrivacyConfig:
+    """Rules that keep sensitive screen content out of the capture buffer.
+
+    Skip rules drop a whole capture before anything is stored. Redaction
+    replaces matching text inside the capture that is kept. Patterns in the
+    skip lists are shell-style globs matched case-insensitively against the
+    whole value, so write ``*bank*`` rather than ``bank``. Lists are stored as
+    tuples so the config stays hashable and the compiled rules can be cached.
+    """
+
+    enabled: bool = True
+    # Password managers and similar apps are never captured.
+    skip_bundle_ids: tuple[str, ...] = (
+        "com.1password.*",
+        "com.agilebits.onepassword*",
+        "com.bitwarden.desktop",
+        "com.apple.keychainaccess",
+        "com.apple.Passwords",
+        "org.keepassxc.keepassxc",
+        "com.lastpass.*",
+        "com.dashlane.*",
+    )
+    skip_app_names: tuple[str, ...] = ()
+    # Private browsing windows are never captured.
+    skip_title_patterns: tuple[str, ...] = ("*incognito*", "*private browsing*", "*inprivate*")
+    skip_url_patterns: tuple[str, ...] = ()
+    # Built-in redactors to apply (see capture/privacy.py for the names).
+    # `email` is available but off by default because names and addresses
+    # are often exactly what a work memory needs.
+    redact: tuple[str, ...] = (
+        "card",
+        "aws_access_key",
+        "github_token",
+        "slack_token",
+        "api_key",
+        "jwt",
+        "bearer_token",
+        "private_key",
+        "secret_assignment",
+    )
+    # Extra regular expressions; each match becomes `[REDACTED:custom]`.
+    redact_patterns: tuple[str, ...] = ()
+    # A screenshot cannot be checked for text, so it is dropped from any
+    # capture that needed redaction.
+    drop_screenshot_when_redacted: bool = True
+
+    def __post_init__(self) -> None:
+        for name in (
+            "skip_bundle_ids",
+            "skip_app_names",
+            "skip_title_patterns",
+            "skip_url_patterns",
+            "redact",
+            "redact_patterns",
+        ):
+            object.__setattr__(self, name, _as_tuple(getattr(self, name)))
+
+
 @dataclass
 class CaptureConfig:
     # Event-driven capture knobs
@@ -62,6 +127,7 @@ class CaptureConfig:
     screenshot_jpeg_quality: int = 80
     ax_depth: int = 100
     ax_timeout_seconds: int = 3
+    privacy: PrivacyConfig = field(default_factory=PrivacyConfig)
 
 
 @dataclass
@@ -239,6 +305,14 @@ def _build_dataclass(cls, raw: dict):
     return cls(**allowed)
 
 
+def _build_capture_config(raw: dict) -> CaptureConfig:
+    raw = dict(raw)
+    privacy = _build_dataclass(PrivacyConfig, _as_dict(raw.pop("privacy", None)))
+    cfg = _build_dataclass(CaptureConfig, raw)
+    cfg.privacy = privacy
+    return cfg
+
+
 def load(path: Path | None = None) -> Config:
     path = path or paths.config_file()
     raw: dict = {}
@@ -248,7 +322,7 @@ def load(path: Path | None = None) -> Config:
 
     return Config(
         models=_build_models(_as_dict(raw.get("models"))),
-        capture=_build_dataclass(CaptureConfig, _as_dict(raw.get("capture"))),
+        capture=_build_capture_config(_as_dict(raw.get("capture"))),
         timeline=_build_dataclass(TimelineConfig, _as_dict(raw.get("timeline"))),
         session=_build_dataclass(SessionConfig, _as_dict(raw.get("session"))),
         reducer=_build_dataclass(ReducerConfig, _as_dict(raw.get("reducer"))),
@@ -308,6 +382,11 @@ screenshot_max_width = 1920
 screenshot_jpeg_quality = 80
 ax_depth = 100                # Electron apps (Claude Desktop, VS Code, Slack) have deep DOM; 8 only reaches the chrome
 ax_timeout_seconds = 3
+
+[capture.privacy]
+# Skip rules drop a whole capture; redaction masks matching text in the rest.
+# See docs/config.md for every field.
+enabled = true
 
 [timeline]
 window_minutes = 1             # length of each aggregator block (verbatim-preserving normalizer)

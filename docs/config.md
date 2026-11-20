@@ -172,6 +172,27 @@ Tuning notes:
 - **`screenshot_retention_hours`.** After this many hours the screenshot field is stripped (rest of the JSON stays). Screenshots aren't used by timeline / reducer / classifier today — setting this ≪ `buffer_retention_hours` is what makes long retention cheap. `0` or very large values keep screenshots for the full window.
 - **`buffer_max_mb`.** Hard ceiling in MB. When exceeded, the cleanup pass evicts oldest absorbed files until under. Set to `0` to disable (pure time-based retention).
 
+## `[capture.privacy]`
+
+Keeps sensitive screen content out of the buffer. How the filter works, and its limits, are in [capture](capture.md#privacy-filter). Skip patterns are shell-style globs matched case-insensitively against the whole value, so write `*bank*` rather than `bank`.
+
+```toml
+[capture.privacy]
+enabled = true
+skip_bundle_ids = ["com.1password.*", "com.agilebits.onepassword*", "com.bitwarden.desktop",
+                   "com.apple.keychainaccess", "com.apple.Passwords", "org.keepassxc.keepassxc",
+                   "com.lastpass.*", "com.dashlane.*"]
+skip_app_names = []
+skip_title_patterns = ["*incognito*", "*private browsing*", "*inprivate*"]
+skip_url_patterns = []                  # e.g. ["https://*.mybank.example/*"]
+redact = ["card", "aws_access_key", "github_token", "slack_token", "api_key",
+          "jwt", "bearer_token", "private_key", "secret_assignment"]   # "email" is also available
+redact_patterns = []                    # extra regular expressions, shown as [REDACTED:custom]
+drop_screenshot_when_redacted = true
+```
+
+A setting you write replaces the whole default list for that key, so copy the defaults you still want. An unknown name in `redact` or an invalid regex in `redact_patterns` makes every capture fail, with an error in `capture.log` that names the setting. To also stop all screenshots, set `include_screenshot = false` in `[capture]`.
+
 ## `[timeline]`
 
 ```toml

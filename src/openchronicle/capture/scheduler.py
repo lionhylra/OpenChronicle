@@ -20,6 +20,7 @@ from ..logger import get
 from ..store import fts as fts_store
 from . import ax_capture, s1_parser, screenshot, window_meta
 from .event_dispatcher import EventDispatcher
+from .privacy import get_filter
 from .watcher import AXWatcherProcess
 
 logger = get("openchronicle.capture")
@@ -59,6 +60,16 @@ def _build_capture(
         "bundle_id": meta.bundle_id,
     }
 
+    # Decide on the window identity first, so a skipped app is never read
+    # through AX and never screenshotted.
+    privacy = get_filter(cfg.privacy)
+    reason = privacy.skip_reason(
+        bundle_id=meta.bundle_id, app_name=meta.app_name, title=meta.title
+    )
+    if reason:
+        logger.info("capture skipped (privacy rule %s)", reason)
+        return None
+
     if provider.available:
         result = provider.capture_frontmost(focused_window_only=True)
         if result is not None:
@@ -80,6 +91,10 @@ def _build_capture(
             }
 
     s1_parser.enrich(out)
+    reason = privacy.apply(out)
+    if reason:
+        logger.info("capture skipped (privacy rule %s)", reason)
+        return None
     return out
 
 
