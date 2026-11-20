@@ -23,6 +23,8 @@ def _base_litellm_kwargs(model_cfg) -> dict[str, Any]:
         kwargs["api_key"] = api_key
     if model_cfg.extra_headers:
         kwargs["extra_headers"] = dict(model_cfg.extra_headers)
+    if model_cfg.extra_params:
+        kwargs.update(model_cfg.extra_params)
     return kwargs
 
 

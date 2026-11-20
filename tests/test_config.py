@@ -109,6 +109,33 @@ X-Extra = "extra"
     assert classifier.extra_headers == {"X-Shared": "overridden", "X-Extra": "extra"}
 
 
+def test_extra_params_inherited_and_replaced_by_stage(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text(
+        """
+[models.default]
+model = "ollama_chat/qwen"
+extra_params = { think = false }
+
+[models.reducer]
+model = "ollama_chat/qwen-big"
+
+[models.timeline]
+model = "ollama_chat/qwen"
+extra_params = { num_ctx = 32768 }
+
+[models.classifier]
+model = "gpt-5.4-nano"
+extra_params = {}
+"""
+    )
+    cfg = config.load(path)
+    assert cfg.model_for("reducer").extra_params == {"think": False}
+    assert cfg.model_for("timeline").extra_params == {"num_ctx": 32768}
+    assert cfg.model_for("classifier").extra_params == {}
+
+
+
 def test_extra_headers_defaults_to_empty(tmp_path: Path) -> None:
     cfg = config.load(tmp_path / "missing.toml")
     assert cfg.model_for("default").extra_headers == {}

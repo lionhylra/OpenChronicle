@@ -19,6 +19,8 @@ api_key_env = "OPENAI_API_KEY"
 # base_url = "https://your-gateway/v1"
 # api_key  = "sk-..."        # overrides api_key_env if set
 # max_tokens = 16384         # output cap per call; unset = provider/gateway default
+# extra_headers = {"X-Custom-Header" = "value"}   # forwarded to every call
+# extra_params = {think = false}                  # extra litellm.completion kwargs
 
 [models.timeline]     # short-window normalizer — runs constantly, keep cheap but not weak
 # inherits from default
@@ -35,7 +37,7 @@ api_key_env = "OPENAI_API_KEY"
 # e.g. same as classifier
 ```
 
-Each stage section **inherits every field** from `[models.default]` and overrides only what it sets. If you want a single model everywhere, set `[models.default]` and leave the rest empty.
+Each stage section **inherits every field** from `[models.default]` and overrides only what it sets. If you want a single model everywhere, set `[models.default]` and leave the rest empty. `extra_headers` and `extra_params` are inherited as whole tables: a stage that sets one replaces the default's table rather than merging into it, so `extra_headers = {}` clears an inherited gateway header.
 
 Stage → purpose:
 
@@ -101,6 +103,9 @@ Things to check before trusting a local setup:
 - **JSON mode is required for `timeline` and `reducer`.** They pass `response_format={"type":"json_object"}`, which litellm forwards to Ollama as `format: "json"`. If the model ignores it and returns prose, both stages will log parse errors — pick a bigger model.
 - **Context window.** Timeline blocks are 1-min, reducer flushes consume ~5 blocks, a 2-hour session can stack ~24 blocks. Set Ollama's `num_ctx` to ≥ 16 k for `timeline`, ≥ 32 k for `reducer` / `classifier`. Tiny defaults (2–4 k) will silently truncate.
 - **Leave `api_key_env` empty.** If you keep the default `"OPENAI_API_KEY"` and don't have one exported, litellm complains even though Ollama wouldn't use it.
+- **Turn off thinking on thinking models.** Qwen3-family models think before answering by default, which can multiply a call's output tokens and its time. `extra_params = { think = false }` passes Ollama's `think` option through litellm.
+- **A stage that switches to Ollama while `[models.default]` points at a gateway** inherits the gateway's `base_url`, `api_key` and `extra_headers`. Set `base_url` to the Ollama server, `api_key = ""`, `api_key_env = ""` and `extra_headers = {}` in that stage.
+- **Speed.** The timeline stage gets one call per active minute, so a call has to finish well inside a minute or the timeline falls behind. Time a few real prompts before switching; prompt processing, not output, is usually the bulk of a local call.
 
 ## `[capture]`
 

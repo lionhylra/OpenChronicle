@@ -19,6 +19,10 @@ class ModelConfig:
     api_key_env: str = "OPENAI_API_KEY"
     max_tokens: int | None = None
     extra_headers: dict[str, str] = field(default_factory=dict)
+    # Extra keyword arguments for litellm.completion, e.g. {"think": False}
+    # to turn off an Ollama model's thinking. Like extra_headers, a stage
+    # that sets it replaces the default's dict rather than merging.
+    extra_params: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
@@ -173,6 +177,8 @@ def _build_models(raw: dict) -> dict[str, ModelConfig]:
         merged = {**default.__dict__, **allowed}
         if "extra_headers" not in allowed:
             merged["extra_headers"] = dict(default.extra_headers)
+        if "extra_params" not in allowed:
+            merged["extra_params"] = dict(default.extra_params)
         models[name] = ModelConfig(**merged)
     return models
 
@@ -212,6 +218,7 @@ api_key_env = "OPENAI_API_KEY"
 # base_url = ""
 # api_key = ""          # overrides api_key_env if set
 # extra_headers = {"X-Custom-Header" = "value"}  # forwarded to every litellm call
+# extra_params = {think = false}                  # extra litellm.completion kwargs
 
 [models.compact]
 # Accuracy-sensitive — match or exceed the default.
