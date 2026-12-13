@@ -272,17 +272,38 @@ final class MenuController: NSObject, NSMenuDelegate {
         menuOpen = false
     }
 
-    func info(_ text: String, _ color: NSColor? = nil) -> NSMenuItem {
-        let mi = NSMenuItem(title: text, action: nil, keyEquivalent: "")
-        mi.attributedTitle = NSAttributedString(
-            string: text, attributes: [.foregroundColor: NSColor.labelColor, .font: NSFont.menuFont(ofSize: 0)]
-        )
-        mi.isEnabled = false
-        if let color, let img = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 8, weight: .regular).applying(.init(paletteColors: [color]))) {
-            mi.image = img
+    // Status rows are custom views: macOS greys out the title of a disabled
+    // item whatever its colour, and an enabled item would highlight on hover.
+    static let dotLeading: CGFloat = 26
+    static let textLeading: CGFloat = 43
+    static let rowHeight: CGFloat = 22
+
+    func row(_ text: String, dot: NSColor?, bold: Bool = false, leading: CGFloat = textLeading) -> NSMenuItem {
+        let font = bold ? NSFont.boldSystemFont(ofSize: NSFont.systemFontSize) : NSFont.menuFont(ofSize: 0)
+        let label = NSTextField(labelWithString: text)
+        label.font = font
+        label.textColor = .labelColor
+        label.sizeToFit()
+        let width = leading + label.frame.width + 20
+        let view = NSView(frame: NSRect(x: 0, y: 0, width: width, height: Self.rowHeight))
+        label.frame.origin = NSPoint(x: leading, y: (Self.rowHeight - label.frame.height) / 2)
+        view.addSubview(label)
+        if let dot, let img = NSImage(systemSymbolName: "circle.fill", accessibilityDescription: nil)?
+            .withSymbolConfiguration(.init(pointSize: 8, weight: .regular).applying(.init(paletteColors: [dot]))) {
+            let size = img.size
+            let imageView = NSImageView(image: img)
+            imageView.frame = NSRect(
+                x: Self.dotLeading, y: (Self.rowHeight - size.height) / 2, width: size.width, height: size.height
+            )
+            view.addSubview(imageView)
         }
+        let mi = NSMenuItem(title: text, action: nil, keyEquivalent: "")
+        mi.view = view
         return mi
+    }
+
+    func info(_ text: String, _ color: NSColor? = nil) -> NSMenuItem {
+        row(text, dot: color)
     }
 
     func action(_ title: String, _ selector: Selector, enabled: Bool) -> NSMenuItem {
@@ -306,8 +327,6 @@ final class MenuController: NSObject, NSMenuDelegate {
 
     func rebuildMenu() {
         menu.removeAllItems()
-        let header = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-        header.isEnabled = false
         let title: String
         if let busy {
             title = "OpenChronicle: \(busy)"
@@ -316,10 +335,7 @@ final class MenuController: NSObject, NSMenuDelegate {
         } else {
             title = "OpenChronicle: \(statusError ?? "checking…")"
         }
-        header.attributedTitle = NSAttributedString(
-            string: title, attributes: [.font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)]
-        )
-        menu.addItem(header)
+        menu.addItem(row(title, dot: nil, bold: true, leading: Self.dotLeading))
         menu.addItem(.separator())
 
         if let s = status {
