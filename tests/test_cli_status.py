@@ -279,3 +279,91 @@ def test_status_shows_version(ac_root: Path) -> None:
     result = runner.invoke(cli.app, ["status"])
     assert result.exit_code == 0
     assert __version__ in result.output
+
+
+# ═══════════════════════════════════════════════════════════════════
+#  Process tree: launcher and AX watcher
+# ═══════════════════════════════════════════════════════════════════
+
+_AGENT = "/opt/oc/OpenChronicle.app/Contents/MacOS/openchronicle-agent"
+_PYTHON = "/usr/local/bin/python3"
+_WATCHER = "/opt/oc/venv/lib/site-packages/openchronicle/_bundled/mac-ax-watcher"
+
+
+def test_daemon_tree_under_app_with_watcher() -> None:
+    procs = {10: (1, _AGENT), 11: (10, _PYTHON), 12: (11, _WATCHER), 13: (1, _WATCHER)}
+    assert cli._daemon_tree(11, procs) == ("app", 12)
+
+
+def test_daemon_tree_outside_app_without_watcher() -> None:
+    """A daemon launchd or a terminal started directly is not covered by the app's grant."""
+    procs = {11: (1, _PYTHON), 13: (1, _WATCHER)}
+    assert cli._daemon_tree(11, procs) == ("other", None)
+
+
+def test_daemon_tree_unknown_when_not_running() -> None:
+    assert cli._daemon_tree(None, {}) == (None, None)
+    assert cli._daemon_tree(11, {}) == (None, None)
+
+
+def test_health_watcher_down_outranks_stale() -> None:
+    """Heartbeat-only capture is reported as a missing watcher, its real cause."""
+    old = (datetime.now() - timedelta(minutes=8)).isoformat()
+    label, style = cli._health_status(9999, old, watcher_down=True)
+    assert "watcher" in label
+    assert style == "red"
+
+
+def test_status_json_without_ping(ac_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """--no-ping makes no model calls and leaves models null."""
+    def no_call(*_a, **_k):
+        raise AssertionError("ping_stage must not run with --no-ping")
+
+    monkeypatch.setattr(llm_mod, "ping_stage", no_call)
+    result = CliRunner().invoke(cli.app, ["status", "--json", "--no-ping"])
+    assert result.exit_code == 0, result.output
+    data = json.loads(result.stdout)
+    assert data["daemon"]["running"] is False
+    assert data["health"]["label"] == "stopped"
+    assert data["models"] is None
+    assert data["fallbacks"] is None
+
+
+def test_status_json_reports_watcher(ac_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(cli, "_read_pid", lambda: 11)
+    monkeypatch.setattr(cli, "_process_table", lambda: {10: (1, _AGENT), 11: (10, _PYTHON)})
+    result = CliRunner().invoke(cli.app, ["status", "--json", "--no-ping"])
+    data = json.loads(result.stdout)
+    assert data["daemon"]["launcher"] == "app"
+    assert data["watcher"] == {"enabled": True, "running": False, "pid": None}
+
+
+def test_status_json_with_mocked_ping(ac_root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("OPENCHRONICLE_LLM_MOCK", "1")
+    result = CliRunner().invoke(cli.app, ["status", "--json"])
+    data = json.loads(result.stdout)
+    assert [m["stage"] for m in data["models"]] == ["timeline", "reducer", "classifier", "compact"]
+    assert all(m["ok"] for m in data["models"])
+    assert data["fallbacks"] == []
+
+
+def test_ollama_fallback_checked_without_a_request(
+    ac_root: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A local fallback is checked by connecting to its server, which loads no model."""
+    from openchronicle import config as config_mod
+
+    cfg = config_mod.load()
+    cfg.models["timeline"] = config_mod.ModelConfig(model="openai/example", fallback="local")
+    cfg.models["local"] = config_mod.ModelConfig(model="ollama_chat/example", start_app="Ollama")
+    monkeypatch.setattr(llm_mod, "_server_accepts", lambda *_a, **_k: False)
+
+    def no_call(*_a, **_k):
+        raise AssertionError("an Ollama fallback must not be sent a request")
+
+    monkeypatch.setattr(llm_mod, "ping_stage", no_call)
+    [fb] = cli._check_fallbacks(cfg)
+    assert fb["name"] == "local"
+    assert fb["used_by"] == ["timeline"]
+    assert fb["ok"] is True
+    assert "Ollama is opened when needed" in fb["detail"]

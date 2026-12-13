@@ -29,11 +29,12 @@ app = typer.Typer(
 console = Console()
 
 
-def _init() -> config_mod.Config:
+def _init(*, notices_to_stderr: bool = False) -> config_mod.Config:
     paths.ensure_dirs()
     created = config_mod.write_default_if_missing()
     if created:
-        console.print(f"[green]Created default config at {paths.config_file()}[/green]")
+        out = Console(stderr=True) if notices_to_stderr else console
+        out.print(f"[green]Created default config at {paths.config_file()}[/green]")
     logger_mod.setup(console=False)
     return config_mod.load()
 
@@ -136,15 +137,71 @@ def _ax_state() -> str:
     return "blind"
 
 
-def _health_status(pid: int | None, last_ts: str | None, ax_blind: bool = False) -> tuple[str, str]:
+_AGENT_SUFFIX = "OpenChronicle.app/Contents/MacOS/openchronicle-agent"
+_WATCHER_NAME = "mac-ax-watcher"
+
+
+def _process_table() -> dict[int, tuple[int, str]]:
+    """Return ``{pid: (parent pid, executable path)}`` for every process, from ``ps``."""
+    try:
+        out = subprocess.run(
+            ["ps", "-axo", "pid=,ppid=,comm="],
+            capture_output=True, text=True, timeout=5, check=False,
+        ).stdout
+    except (OSError, subprocess.SubprocessError):
+        return {}
+    table: dict[int, tuple[int, str]] = {}
+    for line in out.splitlines():
+        parts = line.split(None, 2)
+        if len(parts) == 3 and parts[0].isdigit() and parts[1].isdigit():
+            table[int(parts[0])] = (int(parts[1]), parts[2].strip())
+    return table
+
+
+def _daemon_tree(
+    pid: int | None, procs: dict[int, tuple[int, str]]
+) -> tuple[str | None, int | None]:
+    """Return ``(launcher, watcher pid)`` for the running daemon.
+
+    ``launcher`` is ``"app"`` when the daemon's parent is OpenChronicle.app's
+    agent, so the app's Accessibility grant covers the daemon, ``"other"``
+    when something else started it (a terminal, or launchd running Python
+    directly), and ``None`` when the daemon is not running or ``ps`` failed.
+    A daemon started outside the app keeps capturing on its heartbeat, but
+    its AX watcher is refused on start and never comes back.
+    """
+    if not pid or pid not in procs:
+        return None, None
+    parent = procs.get(procs[pid][0])
+    launcher = "app" if parent and parent[1].endswith(_AGENT_SUFFIX) else "other"
+    watcher = next(
+        (
+            child for child, (ppid, exe) in procs.items()
+            if ppid == pid and Path(exe).name == _WATCHER_NAME
+        ),
+        None,
+    )
+    return launcher, watcher
+
+
+def _health_status(
+    pid: int | None,
+    last_ts: str | None,
+    ax_blind: bool = False,
+    watcher_down: bool = False,
+) -> tuple[str, str]:
     """Return ``(label, style)`` for daemon health.
 
     ``style`` is a Rich-style string suitable for ``console.print``.
+    ``watcher_down`` means event-driven capture is on but the daemon has no
+    AX watcher, so only heartbeat captures land and no sessions open.
     """
     if not pid:
         return "stopped", "red"
     if not last_ts:
         return "running (no captures yet)", "yellow"
+    if watcher_down:
+        return "degraded (AX watcher not running, heartbeat captures only)", "red"
     try:
         last = datetime.fromisoformat(last_ts)
         age = (datetime.now(last.tzinfo) - last).total_seconds()
@@ -226,16 +283,30 @@ def resume() -> None:
 
 
 @app.command()
-def status() -> None:
+def status(
+    as_json: bool = typer.Option(
+        False, "--json", help="Print the daemon, capture and model state as JSON."
+    ),
+    ping: bool = typer.Option(
+        True, "--ping/--no-ping", help="Probe each stage's model (one tiny LLM call per model)."
+    ),
+) -> None:
     """Show daemon status + memory stats."""
-    cfg = _init()
+    cfg = _init(notices_to_stderr=as_json)
+    if as_json:
+        print(json.dumps(_status_json(cfg, ping=ping), indent=2))
+        return
     pid = _read_pid()
     paused = paths.paused_flag().exists()
 
     uptime = _daemon_uptime()
     last_ts, last_app = _last_capture_info()
     ax_state = _ax_state()
-    health_label, health_style = _health_status(pid, last_ts, ax_blind=ax_state == "blind")
+    launcher, watcher_pid = _daemon_tree(pid, _process_table() if pid else {})
+    watcher_down = bool(pid) and cfg.capture.event_driven and watcher_pid is None
+    health_label, health_style = _health_status(
+        pid, last_ts, ax_blind=ax_state == "blind", watcher_down=watcher_down,
+    )
 
     ax_row = {
         "ok": "[green]ok[/green]",
@@ -250,6 +321,9 @@ def status() -> None:
     table.add_row("Version", __version__)
     table.add_row("Root", str(paths.root()))
     table.add_row("Daemon", f"[green]running pid {pid}[/green]" if pid else "[red]stopped[/red]")
+    if pid:
+        table.add_row("Launched by", _LAUNCHER_ROWS.get(launcher, "unknown"))
+        table.add_row("AX watcher", _watcher_row(cfg, watcher_pid))
     table.add_row("Uptime", uptime)
     table.add_row("Health", f"[{health_style}]{health_label}[/{health_style}]")
     table.add_row("Capture", "[yellow]paused[/yellow]" if paused else "active")
@@ -307,14 +381,147 @@ def status() -> None:
         tlb_last = tlb_row[1] if tlb_row and tlb_row[1] else "(none)"
         table.add_row("Timeline", f"{tlb_count} blocks, last end: {tlb_last}")
 
-    stages = ("timeline", "reducer", "classifier", "compact")
-    ping_results = _ping_stages(cfg, stages)
-    for stage in stages:
+    ping_results = _ping_stages(cfg, _STAGES) if ping else {}
+    for stage in _STAGES:
         m = cfg.model_for(stage)
-        ping = _format_ping(ping_results.get(stage))
-        table.add_row(f"Model ({stage})", f"{m.model}   {ping}")
+        cell = _format_ping(ping_results.get(stage)) if ping else "[dim]not checked[/dim]"
+        table.add_row(f"Model ({stage})", f"{m.model}   {cell}")
+    if ping:
+        for fb in _check_fallbacks(cfg):
+            style = "green" if fb["ok"] else "red"
+            table.add_row(
+                f"Fallback ({fb['name']})",
+                f"{fb['model']}   [{style}]{'✓' if fb['ok'] else '✗'}[/{style}] {fb['detail']}",
+            )
 
     console.print(table)
+
+
+_STAGES = ("timeline", "reducer", "classifier", "compact")
+
+_LAUNCHER_ROWS = {
+    "app": "[green]OpenChronicle.app[/green]",
+    "other": (
+        "[red]not OpenChronicle.app, so its Accessibility grant does not apply; "
+        "restart with launchctl kickstart[/red]"
+    ),
+}
+
+
+def _watcher_row(cfg: config_mod.Config, watcher_pid: int | None) -> str:
+    if not cfg.capture.event_driven:
+        return "off (event_driven = false)"
+    if watcher_pid:
+        return f"[green]running pid {watcher_pid}[/green]"
+    return "[red]not running: heartbeat captures only, no sessions; restart the daemon[/red]"
+
+
+def _check_fallbacks(cfg: config_mod.Config) -> list[dict]:
+    """Check each fallback model named by a stage.
+
+    A local Ollama fallback is checked by connecting to its server, without
+    a request: a request would load the model into memory. Other fallbacks
+    get the same tiny round trip as the stages.
+    """
+    from .writer.llm import _server_accepts, ping_stage, route_label
+
+    used_by: dict[str, list[str]] = {}
+    for stage in _STAGES:
+        name = cfg.model_for(stage).fallback
+        if name and name in cfg.models:
+            used_by.setdefault(name, []).append(stage)
+
+    results = []
+    for name, stages in used_by.items():
+        m = cfg.models[name]
+        route = route_label(m)
+        if route == "Ollama":
+            up = _server_accepts(m.base_url or "http://localhost:11434")
+            if up:
+                ok, detail = True, "server running"
+            elif m.start_app:
+                ok, detail = True, f"server not running; {m.start_app} is opened when needed"
+            else:
+                ok, detail = False, "server not running"
+        else:
+            res = ping_stage(cfg, name)
+            ok = res.ok
+            detail = f"{res.latency_ms} ms" if res.ok else (res.error or "failed")
+        results.append({
+            "name": name, "model": m.model, "route": route,
+            "used_by": stages, "ok": ok, "detail": detail,
+        })
+    return results
+
+
+def _status_json(cfg: config_mod.Config, *, ping: bool) -> dict:
+    """The daemon, capture and model state, for the menu bar app and scripts.
+
+    Everything but ``models`` and ``fallbacks`` is read from local files and
+    the process list. Those two are ``null`` unless ``ping`` is set, because
+    each primary model check is a real (tiny) LLM call.
+    """
+    from .writer.llm import route_label
+
+    pid = _read_pid()
+    launcher, watcher_pid = _daemon_tree(pid, _process_table() if pid else {})
+    last_ts, _ = _last_capture_info()
+    ax_state = _ax_state()
+    watcher_down = bool(pid) and cfg.capture.event_driven and watcher_pid is None
+    health, style = _health_status(
+        pid, last_ts, ax_blind=ax_state == "blind", watcher_down=watcher_down,
+    )
+
+    age = None
+    if last_ts:
+        try:
+            last_dt = datetime.fromisoformat(last_ts)
+            age = int((datetime.now(last_dt.tzinfo) - last_dt).total_seconds())
+        except (ValueError, TypeError):
+            pass
+
+    models = fallbacks = None
+    if ping:
+        results = _ping_stages(cfg, _STAGES)
+        models = []
+        for stage in _STAGES:
+            m = cfg.model_for(stage)
+            res = results.get(stage)
+            models.append({
+                "stage": stage,
+                "model": m.model,
+                "route": route_label(m),
+                "ok": bool(res and res.ok),
+                "latency_ms": res.latency_ms if res else None,
+                "error": res.error if res else "not checked",
+                "fallback": m.fallback or None,
+            })
+        fallbacks = _check_fallbacks(cfg)
+
+    return {
+        "version": __version__,
+        "root": str(paths.root()),
+        "daemon": {
+            "running": bool(pid),
+            "pid": pid,
+            "uptime": _daemon_uptime(),
+            "launcher": launcher,
+        },
+        "watcher": {
+            "enabled": cfg.capture.event_driven,
+            "running": watcher_pid is not None,
+            "pid": watcher_pid,
+        },
+        "capture": {
+            "paused": paths.paused_flag().exists(),
+            "accessibility": ax_state,
+            "last_capture": last_ts,
+            "last_capture_age_seconds": age,
+        },
+        "health": {"label": health, "level": {"green": "ok", "yellow": "warn"}.get(style, "error")},
+        "models": models,
+        "fallbacks": fallbacks,
+    }
 
 
 def _ping_stages(cfg: config_mod.Config, stages: tuple[str, ...]) -> dict:

@@ -355,3 +355,5 @@ To skip the network round-trip — e.g. on a flight, in CI, or just to inspect t
 OPENCHRONICLE_LLM_MOCK=1 openchronicle status
 # rows show: ✓ mocked
 ```
+
+`openchronicle status --no-ping` skips the probes and shows `not checked` in the model rows. `openchronicle status --json` prints the daemon, AX watcher, capture and model state as JSON for scripts and the menu bar app; with `--no-ping` its `models` and `fallbacks` are `null`. A fallback that runs on Ollama is checked by connecting to its server rather than sending it a request, because a request would load the model into memory; a server that is down counts as fine when the model sets `start_app`, since OpenChronicle opens the app when it needs the model.

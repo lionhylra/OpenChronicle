@@ -38,6 +38,8 @@ grep 'ax=False' ~/.openchronicle/logs/capture.log | tail
 
 Most common cause: **Accessibility permission not granted** to whatever launched the daemon.
 
+Two more `status` rows show whether the grant can reach the daemon. **Launched by** reads `OpenChronicle.app` when the daemon runs under the agent, and turns red when something else started it, such as `openchronicle start` typed in a terminal without the grant or launchd running Python directly. **AX watcher** turns red when event-driven capture is on but the daemon has no `mac-ax-watcher` child. The watcher gives up for good when it is refused Accessibility at start, and from then on only heartbeat captures land (one every `heartbeat_minutes`), which open no sessions and so write no event-daily entries. Health then reads `degraded (AX watcher not running, heartbeat captures only)`. Restart the daemon through its LaunchAgent to fix both: `launchctl kickstart -k gui/$(id -u)/io.openchronicle.daemon`.
+
 Do not diagnose this with `capture-once` run from a terminal. macOS attributes Accessibility to the process tree's *responsible process*, which children inherit, so a `capture-once` you type yourself borrows your terminal's grant and reports `ax=True` even while the background daemon is completely blind. It proves the helper works, not that the daemon can see.
 
 Grant the permission to whatever sits at the top of the daemon's process tree:
