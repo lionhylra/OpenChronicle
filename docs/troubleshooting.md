@@ -79,6 +79,16 @@ Then add `~/.openchronicle/OpenChronicle.app` under Accessibility (use ⌘⇧G i
 
 Rebuilding the agent re-signs it with a new cdhash, which revokes the grant. `build-openchronicle-agent.sh` skips the compile when the binary is already current, so a plain reinstall is safe; a genuine rebuild means re-adding the app.
 
+### Menu bar app
+
+`bash resources/build-menu-app.sh` builds `~/.openchronicle/OpenChronicle Menu.app` and opens it. It puts a book-stack icon in the menu bar: plain while capture is healthy, outlined and dimmed while the daemon is stopped, with an orange dot for a warning (stale or paused capture, a model that did not answer) and a red dot for a capture fault (no AX watcher, no accessibility data, or a daemon not started by `OpenChronicle.app`).
+
+Its menu lists the daemon, launcher, AX watcher, last capture and accessibility state, refreshed every 15 seconds from `openchronicle status --json --no-ping`, which makes no model calls. Opening the menu checks the models with `openchronicle status --json`, at most once every 5 minutes, and the menu shows when the last check ran. Each check sends one tiny request per distinct model, so a paid gateway is charged for a few tokens per check.
+
+**Start** runs `launchctl kickstart` on the `io.openchronicle.daemon` LaunchAgent, loading the plist first when it is not loaded, so the daemon runs under `OpenChronicle.app` and keeps its grant. **Stop** runs `openchronicle stop` and waits up to 90 seconds for the daemon to exit, because a daemon finishing an LLM call can take a while. **Restart** does both in turn. **Open Menu at Login** registers the app as a login item.
+
+The menu app holds no macOS permission itself and is a separate bundle from `OpenChronicle.app`, so it can be rebuilt at any time without touching the daemon's grant.
+
 ## No event-daily entries appearing
 
 Entries land in `~/.openchronicle/memory/event-YYYY-MM-DD.md` at session boundaries. Silence usually means one of three things.
