@@ -57,9 +57,9 @@ Second most common cause: **`ax_depth` too shallow for Electron apps.** See [cap
 
 ## Running at login
 
-`install.sh` builds `~/.openchronicle/OpenChronicle.app`. It is a small launcher that spawns `openchronicle start --foreground` as a child and waits, so it stays at the top of the process tree and the whole tree inherits its grant. Python underneath can then be upgraded freely.
+`install.sh` builds `~/.openchronicle/OpenChronicle.app`, a menu bar app that runs `openchronicle start --foreground` as its child. The app stays at the top of the process tree, so the whole tree inherits its grant, and Python underneath can be upgraded freely.
 
-Point a LaunchAgent at it, in `~/Library/LaunchAgents/io.openchronicle.daemon.plist`:
+Point a LaunchAgent at it, in `~/Library/LaunchAgents/io.openchronicle.daemon.plist`, so it opens at login:
 
 ```xml
 <key>ProgramArguments</key>
@@ -68,6 +68,8 @@ Point a LaunchAgent at it, in `~/Library/LaunchAgents/io.openchronicle.daemon.pl
 </array>
 <key>RunAtLoad</key>
 <true/>
+<key>KeepAlive</key>
+<false/>
 ```
 
 ```bash
@@ -75,19 +77,24 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.openchronicle.daemon.
 launchctl kickstart -k gui/$(id -u)/io.openchronicle.daemon
 ```
 
-Then add `~/.openchronicle/OpenChronicle.app` under Accessibility (use ⌘⇧G in the file picker to reach the hidden folder), and Screen Recording too if you capture screenshots.
+Then add `~/.openchronicle/OpenChronicle.app` under Accessibility (use ⌘⇧G in the file picker to reach the hidden folder), and Screen Recording too if you capture screenshots. The app also asks once whether OpenChronicle may send notifications.
 
-Rebuilding the agent re-signs it with a new cdhash, which revokes the grant. `build-openchronicle-agent.sh` skips the compile when the binary is already current, so a plain reinstall is safe; a genuine rebuild means re-adding the app.
+macOS pins the grant to the app's code signature. Build with `CODESIGN_IDENTITY` set to a signing certificate (an Apple Development certificate works) and the grant follows the certificate, so later rebuilds keep it. Built ad hoc, the grant is pinned to that exact binary and every rebuild revokes it; `build-openchronicle-agent.sh` skips the build when the app is newer than its sources, so a plain reinstall is safe, and `FORCE=1` rebuilds anyway. After a rebuild that changes the signature, re-add the app under Accessibility.
 
-### Menu bar app
+macOS also records the LaunchAgent as a background item tied to the signature it had when first loaded. After the app's signing identity changes (from ad hoc to a certificate, or to another team), launchd kills the app at launch: `launchctl print gui/$(id -u)/io.openchronicle.daemon` shows `last exit reason = OS_REASON_CODESIGNING`, and the crash report names a `Launch Constraint Violation`. Reload the LaunchAgent so macOS records the new signature:
 
-`bash resources/build-menu-app.sh` builds `~/.openchronicle/OpenChronicle Menu.app` and opens it. It puts a book-stack icon in the menu bar: plain while capture is healthy, outlined and dimmed while the daemon is stopped, with an orange dot for a warning (stale or paused capture, a model that did not answer) and a red dot for a capture fault (no AX watcher, no accessibility data, or a daemon not started by `OpenChronicle.app`).
+```bash
+launchctl bootout gui/$(id -u)/io.openchronicle.daemon
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/io.openchronicle.daemon.plist
+```
+
+### The menu bar icon
+
+The app shows a book-stack icon in the menu bar: plain while capture is healthy, outlined and dimmed while the daemon is stopped, with an orange dot for a warning (stale or paused capture, a model that did not answer) and a red dot for a fault (no AX watcher, no accessibility data, a daemon not started by `OpenChronicle.app`, or a daemon that exited with an error).
 
 Its menu lists the daemon, launcher, AX watcher, last capture and accessibility state, refreshed every 15 seconds from `openchronicle status --json --no-ping`, which makes no model calls. Opening the menu checks the models with `openchronicle status --json`, at most once every 5 minutes, and the menu shows when the last check ran. Each check sends one tiny request per distinct model, so a paid gateway is charged for a few tokens per check.
 
-**Start** runs `launchctl kickstart` on the `io.openchronicle.daemon` LaunchAgent, loading the plist first when it is not loaded, so the daemon runs under `OpenChronicle.app` and keeps its grant. **Stop** runs `openchronicle stop` and waits up to 90 seconds for the daemon to exit, because a daemon finishing an LLM call can take a while. **Restart** does both in turn. **Open Menu at Login** registers the app as a login item.
-
-The menu app holds no macOS permission itself and is a separate bundle from `OpenChronicle.app`, so it can be rebuilt at any time without touching the daemon's grant.
+On launch the app starts the daemon, unless a daemon is already running. **Start** starts it as the app's child. **Stop** sends it SIGTERM and waits up to 90 seconds for it to exit, because a daemon finishing an LLM call can take a while; a daemon that something else started is stopped with `openchronicle stop`. **Restart** does both in turn, which is also how to move a daemon started elsewhere under the app's grant. **Quit OpenChronicle** stops the daemon and closes the app, as do `launchctl stop` and logging out. Only one copy runs at a time: a second launch finds `OpenChronicle.lock` held and exits.
 
 ## No event-daily entries appearing
 

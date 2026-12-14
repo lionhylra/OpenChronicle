@@ -232,16 +232,10 @@ PY
 }
 
 build_agent_app() {
-  log "building OpenChronicle.app (stable Accessibility identity)"
+  log "building OpenChronicle.app (menu bar app, daemon launcher, Accessibility identity)"
   bash "${ROOT_DIR}/resources/build-openchronicle-agent.sh" "${INSTALL_HOME}" \
     || die "failed to build OpenChronicle.app"
   AGENT_APP="${INSTALL_HOME}/OpenChronicle.app"
-}
-
-build_menu_app() {
-  log "building OpenChronicle Menu.app (menu bar status, Start and Stop)"
-  bash "${ROOT_DIR}/resources/build-menu-app.sh" "${INSTALL_HOME}" \
-    || warn "failed to build OpenChronicle Menu.app; retry with 'bash resources/build-menu-app.sh'"
 }
 
 choose_install_bin_dir() {
@@ -355,7 +349,6 @@ Install root : ${INSTALL_HOME}
 Virtualenv   : ${VENV_DIR}
 CLI shim     : ${INSTALL_BIN_DIR}/openchronicle
 Agent app    : ${AGENT_APP}
-Menu bar app : ${INSTALL_HOME}/OpenChronicle Menu.app
 
 Next steps:
   1. Grant Accessibility permission, in System Settings -> Privacy & Security
@@ -391,7 +384,6 @@ main() {
   install_package "${PYTHON_TARGET}"
   compile_bundled_binaries
   build_agent_app
-  build_menu_app
   install_shim
   verify_install
   inject_detected_clients

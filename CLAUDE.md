@@ -18,9 +18,9 @@ The daemon runs from `~/.openchronicle/venv`, a regular (not editable) install o
    ```
 
 3. Build the AX helpers into the new install, as `install.sh` does: `~/.openchronicle/venv/bin/python -c "from openchronicle.capture.ax_capture import _resolve_helper_path as h; from openchronicle.capture.watcher import _resolve_watcher_path as w; assert h() and w()"`.
-4. Run `launchctl kickstart gui/$(id -u)/io.openchronicle.daemon`. The restart is done when `~/.openchronicle/logs/daemon.log` shows `MCP HTTP server:` with no `mcp server crashed` after it.
+4. Run `launchctl kickstart -k gui/$(id -u)/io.openchronicle.daemon`, which restarts `OpenChronicle.app`, and the app starts the daemon. Without `-k` the command does nothing while the app is still running. Clicking Start in the app's menu works too. The restart is done when `~/.openchronicle/logs/daemon.log` shows `MCP HTTP server:` with no `mcp server crashed` after it.
 
-These steps leave `OpenChronicle.app` as it is. A full `bash install.sh` also rebuilds that app, which is the identity macOS grants Accessibility to (see `resources/build-openchronicle-agent.sh`).
+These steps leave `OpenChronicle.app` as it is. That app is the menu bar app that runs the daemon as its child, posts its alerts, and is the identity macOS grants Accessibility to. A full `bash install.sh` also rebuilds it when its sources in `resources/agent-app/` changed; see `resources/build-openchronicle-agent.sh` for when a rebuild keeps the grant.
 
 ## Dependencies
 

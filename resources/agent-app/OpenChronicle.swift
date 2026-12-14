@@ -1,20 +1,120 @@
-// OpenChronicle Menu: a menu bar icon that shows whether the daemon is
-// capturing and whether its models answer, with Start, Stop and Restart.
+// OpenChronicle.app: the menu bar app that runs the OpenChronicle daemon.
 //
-// Every 15 seconds it runs `openchronicle status --json --no-ping`, which
-// reads only local files and the process list. The models are checked
+// It has two modes.
+//
+//   openchronicle-agent
+//       Shows a book-stack icon in the menu bar and runs
+//       `openchronicle start --foreground` as a child process. The menu shows
+//       whether the daemon is capturing and whether its models answer, and
+//       has Start, Stop, Restart and Quit. Quit stops the daemon too.
+//
+//   openchronicle-agent --notify <title> <message>
+//       Posts one macOS notification under OpenChronicle's name and icon,
+//       then quits. The daemon's alerts module launches it this way with
+//       `open -n -g -W -a OpenChronicle.app --args --notify ...`.
+//
+// Why the daemon is a child of this app: macOS attributes Accessibility and
+// Screen Recording grants to a process tree's *responsible process*, which
+// children inherit. The grant therefore lives on this app, and Python
+// underneath can be upgraded freely. A daemon started any other way (a
+// terminal, launchd running Python directly) does not get the grant, and its
+// AX watcher is refused at start and never comes back.
+//
+// A grant is pinned to the app's code signature. Signed with a development
+// certificate, the grant follows the certificate and survives a rebuild;
+// signed ad hoc, it is pinned to this exact binary and a rebuild voids it.
+//
+// Every 15 seconds the app runs `openchronicle status --json --no-ping`,
+// which reads only local files and the process list. The models are checked
 // (`status --json`, one tiny LLM call per distinct model) only when the menu
-// is opened, and at most once every 5 minutes; in between, the menu shows the
-// last result and how long ago it was taken.
-//
-// Start goes through launchd (`launchctl kickstart` of the daemon's
-// LaunchAgent), never by spawning the daemon here. macOS grants
-// Accessibility to the top of a process tree, so a daemon started as a child
-// of this app would run without OpenChronicle.app's grant and capture blind.
+// is opened, and at most once every 5 minutes.
 
 import AppKit
 import Foundation
-import ServiceManagement
+import UserNotifications
+
+// MARK: - Locations
+
+let files = FileManager.default
+let home = files.homeDirectoryForCurrentUser.path
+
+/// The install root: the folder holding this app when it has a venv beside
+/// it, as `install.sh` lays it out, otherwise ~/.openchronicle.
+let installRoot: String = {
+    let beside = (Bundle.main.bundlePath as NSString).deletingLastPathComponent
+    if files.isExecutableFile(atPath: "\(beside)/venv/bin/openchronicle") {
+        return beside
+    }
+    return "\(home)/.openchronicle"
+}()
+let cli = "\(installRoot)/venv/bin/openchronicle"
+
+func printError(_ text: String) {
+    FileHandle.standardError.write("\(text)\n".data(using: .utf8)!)
+}
+
+// MARK: - Notify mode
+
+final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
+    // Show the banner even though this app is technically in the foreground
+    // while it posts.
+    func userNotificationCenter(
+        _ center: UNUserNotificationCenter,
+        willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
+    ) {
+        completionHandler([.banner, .list, .sound])
+    }
+}
+
+let notificationDelegate = NotificationDelegate()
+
+func runNotify(_ arguments: [String]) -> Never {
+    let center = UNUserNotificationCenter.current()
+    center.delegate = notificationDelegate
+
+    func finish(_ code: Int32) {
+        // Give the notification server a moment to take the request before
+        // the process goes away.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { exit(code) }
+    }
+
+    center.requestAuthorization(options: [.alert, .sound]) { granted, error in
+        if let error {
+            printError("authorization failed: \(error)")
+            finish(2)
+            return
+        }
+        guard granted else {
+            printError("notifications are not allowed for OpenChronicle")
+            finish(1)
+            return
+        }
+        guard let title = arguments.first else {
+            finish(0)
+            return
+        }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = arguments.dropFirst().joined(separator: " ")
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        center.add(request) { error in
+            if let error {
+                printError("posting failed: \(error)")
+                finish(3)
+            } else {
+                finish(0)
+            }
+        }
+    }
+
+    // Safety net: never linger if the notification server does not answer.
+    DispatchQueue.main.asyncAfter(deadline: .now() + 30) { exit(4) }
+    NSApplication.shared.setActivationPolicy(.accessory)
+    NSApplication.shared.run()
+    exit(0)
+}
 
 // MARK: - Status JSON
 
@@ -110,52 +210,168 @@ func runCommand(_ path: String, _ args: [String], captureStderr: Bool = true) ->
     )
 }
 
-// MARK: - Locations
+/// True while any daemon of this install is alive, ours or not. Matching the
+/// CLI's full path keeps out unrelated processes that merely mention
+/// "openchronicle start", such as a shell script that waits for one.
+func anyDaemonProcess() -> Bool {
+    runCommand("/usr/bin/pgrep", ["-f", "\(cli) start"]).status == 0
+}
 
-let files = FileManager.default
-let home = files.homeDirectoryForCurrentUser.path
-let daemonLabel = "io.openchronicle.daemon"
-let daemonPlist = "\(home)/Library/LaunchAgents/\(daemonLabel).plist"
-let launchDomain = "gui/\(getuid())"
+// MARK: - The daemon child
 
-/// The install root: the folder holding this app when it has a venv beside
-/// it, as `install.sh` lays it out, otherwise ~/.openchronicle.
-let installRoot: String = {
-    let beside = (Bundle.main.bundlePath as NSString).deletingLastPathComponent
-    if files.isExecutableFile(atPath: "\(beside)/venv/bin/openchronicle") {
-        return beside
+final class Daemon {
+    private(set) var pid: pid_t = 0
+    private var exitSource: DispatchSourceProcess?
+    var onExit: ((Int32) -> Void)?
+
+    var running: Bool { pid > 0 }
+
+    /// Spawn `openchronicle start --foreground` as a child of this app.
+    func start() -> String? {
+        if running { return nil }
+        var attr: posix_spawnattr_t?
+        posix_spawnattr_init(&attr)
+        defer { posix_spawnattr_destroy(&attr) }
+        // Give the child default signal handling and an empty mask, whatever
+        // this process has set up, so `openchronicle stop` can reach it.
+        var defaults = sigset_t()
+        sigemptyset(&defaults)
+        for sig in [SIGTERM, SIGINT, SIGHUP] { sigaddset(&defaults, sig) }
+        posix_spawnattr_setsigdefault(&attr, &defaults)
+        var mask = sigset_t()
+        sigemptyset(&mask)
+        posix_spawnattr_setsigmask(&attr, &mask)
+        posix_spawnattr_setflags(&attr, Int16(POSIX_SPAWN_SETSIGDEF | POSIX_SPAWN_SETSIGMASK))
+
+        let argv: [UnsafeMutablePointer<CChar>?] = [strdup(cli), strdup("start"), strdup("--foreground"), nil]
+        defer { argv.forEach { free($0) } }
+        var child: pid_t = 0
+        let rc = posix_spawn(&child, cli, nil, &attr, argv, environ)
+        if rc != 0 {
+            return "Could not start \(cli): \(String(cString: strerror(rc)))"
+        }
+        pid = child
+        let source = DispatchSource.makeProcessSource(identifier: child, eventMask: .exit, queue: .main)
+        source.setEventHandler { [weak self] in
+            guard let self else { return }
+            var status: Int32 = 0
+            waitpid(child, &status, 0)
+            self.exitSource?.cancel()
+            self.exitSource = nil
+            self.pid = 0
+            self.onExit?(status)
+        }
+        exitSource = source
+        source.resume()
+        return nil
     }
-    return "\(home)/.openchronicle"
-}()
-let cli = "\(installRoot)/venv/bin/openchronicle"
+
+    func terminate() {
+        if running { kill(pid, SIGTERM) }
+    }
+
+    /// Wait for the child to exit without the main queue, which the exit
+    /// source needs. Returns true once it has exited.
+    func waitForExit(timeout: TimeInterval) -> Bool {
+        guard running else { return true }
+        let deadline = Date().addingTimeInterval(timeout)
+        var status: Int32 = 0
+        while Date() < deadline {
+            if waitpid(pid, &status, WNOHANG) == pid {
+                exitSource?.cancel()
+                exitSource = nil
+                pid = 0
+                return true
+            }
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        return false
+    }
+}
 
 // MARK: - App
 
-final class MenuController: NSObject, NSMenuDelegate {
+final class AppController: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let pollSeconds: TimeInterval = 15
     let modelCheckSeconds: TimeInterval = 5 * 60
+    let stopTimeout: TimeInterval = 90
 
     let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     let menu = NSMenu()
+    let daemon = Daemon()
     var status: Status?
     var statusError: String?
     var modelCheck: ModelCheck?
     var checkingModels = false
     var lastModelCheckStart: Date?
-    var busy: String?  // "Starting…", "Stopping…" while an action runs
+    var busy: String?  // "starting…", "stopping…" while an action runs
+    var unexpectedExit: String?  // how the daemon failed when it stopped on its own
+    var stopping = false
     var menuOpen = false
-    let work = DispatchQueue(label: "openchronicle.menu.work")
+    let work = DispatchQueue(label: "openchronicle.app.work")
+    var signalSources: [DispatchSourceSignal] = []
 
-    override init() {
-        super.init()
+    func applicationDidFinishLaunching(_ notification: Notification) {
         menu.delegate = self
         menu.autoenablesItems = false
         item.menu = menu
+        daemon.onExit = { [weak self] status in self?.daemonExited(status) }
+
+        // launchctl stop and logout send SIGTERM: stop the daemon, then quit.
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { NSApp.terminate(nil) }
+            source.resume()
+            signalSources.append(source)
+        }
+
+        // Ask once for notification permission, which the --notify mode uses.
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in }
+
         updateIcon()
         rebuildMenu()
-        refresh()
+        if anyDaemonProcess() {
+            refresh()  // a daemon is already running; show it rather than start a second one
+        } else {
+            perform("starting…") { self.startOnMain() }
+        }
         let timer = Timer(timeInterval: pollSeconds, repeats: true) { [weak self] _ in self?.refresh() }
         RunLoop.main.add(timer, forMode: .common)
+    }
+
+    /// Stop the daemon before quitting, on the main thread.
+    ///
+    /// This blocks for as long as the daemon takes to exit (up to 90 s), with
+    /// the menu unresponsive meanwhile. Waiting asynchronously would deadlock:
+    /// after `.terminateLater` AppKit runs the main run loop in a mode that does
+    /// not drain the main dispatch queue, so neither the reply nor any work
+    /// queued on main would run.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        stopping = true
+        if daemon.running {
+            daemon.terminate()
+            _ = daemon.waitForExit(timeout: stopTimeout)
+        } else if anyDaemonProcess() {
+            _ = runCommand(cli, ["stop"])
+            let deadline = Date().addingTimeInterval(stopTimeout)
+            while anyDaemonProcess() && Date() < deadline {
+                Thread.sleep(forTimeInterval: 1)
+            }
+        }
+        return .terminateNow
+    }
+
+    /// A daemon that exits on its own with a failure shows red until the next start.
+    /// A clean exit (status 0, for example after `openchronicle stop`) does not.
+    func daemonExited(_ status: Int32) {
+        let signal = status & 0x7f
+        let code = (status >> 8) & 0xff
+        if busy == nil && !stopping && (signal != 0 || code != 0) {
+            unexpectedExit = signal != 0 ? "killed by signal \(signal)" : "exit status \(code)"
+        }
+        updateIcon()
+        refresh()
     }
 
     // MARK: Status
@@ -210,7 +426,7 @@ final class MenuController: NSObject, NSMenuDelegate {
 
     var level: Level {
         guard let s = status else { return .error }
-        if !s.daemon.running { return .stopped }
+        if !s.daemon.running { return unexpectedExit != nil ? .error : .stopped }
         switch s.health.level {
         case "error": return .error
         case "warn": return .warn
@@ -330,6 +546,8 @@ final class MenuController: NSObject, NSMenuDelegate {
         let title: String
         if let busy {
             title = "OpenChronicle: \(busy)"
+        } else if let code = unexpectedExit, status?.daemon.running != true {
+            title = "OpenChronicle: daemon stopped, \(code)"
         } else if let s = status {
             title = "OpenChronicle: \(s.health.label)"
         } else {
@@ -372,7 +590,7 @@ final class MenuController: NSObject, NSMenuDelegate {
                     ax == "ok" ? .systemGreen : ax == "blind" ? .systemRed : .systemGray
                 ))
             } else {
-                menu.addItem(info("Daemon: stopped", .systemGray))
+                menu.addItem(info("Daemon: stopped", unexpectedExit != nil ? .systemRed : .systemGray))
             }
         }
 
@@ -388,10 +606,9 @@ final class MenuController: NSObject, NSMenuDelegate {
 
         menu.addItem(.separator())
         menu.addItem(action("Open Logs Folder", #selector(openLogs), enabled: true))
-        let login = action("Open Menu at Login", #selector(toggleLogin), enabled: true)
-        login.state = SMAppService.mainApp.status == .enabled ? .on : .off
-        menu.addItem(login)
-        menu.addItem(action("Quit OpenChronicle Menu", #selector(quit), enabled: true))
+        let quit = action("Quit OpenChronicle", #selector(quit), enabled: idle)
+        quit.keyEquivalent = "q"
+        menu.addItem(quit)
     }
 
     func addModelItems() {
@@ -439,33 +656,36 @@ final class MenuController: NSObject, NSMenuDelegate {
         alert.runModal()
     }
 
-    /// Ask launchd to start the daemon's LaunchAgent, loading it first if needed.
-    func startDaemon() -> String? {
-        let kick = runCommand("/bin/launchctl", ["kickstart", "\(launchDomain)/\(daemonLabel)"])
-        if kick.status == 0 { return nil }
-        guard files.fileExists(atPath: daemonPlist) else {
-            return "There is no LaunchAgent \(daemonLabel). Create \(daemonPlist) as described in docs/troubleshooting.md under \"Running at login\"."
+    /// Spawn the daemon on the main queue, where the child's exit is handled.
+    func startOnMain() -> String? {
+        var error: String?
+        DispatchQueue.main.sync {
+            self.unexpectedExit = nil
+            error = self.daemon.start()
         }
-        // Not loaded (for example after `launchctl bootout`): load it, and RunAtLoad starts it.
-        let boot = runCommand("/bin/launchctl", ["bootstrap", launchDomain, daemonPlist])
-        if boot.status == 0 { return nil }
-        return "launchctl could not start \(daemonLabel): \(kick.stderr) \(boot.stderr)"
+        return error
     }
 
-    /// Send the daemon SIGTERM and wait up to 90 s for every daemon process to exit.
-    /// A daemon finishing an LLM call can take a while; a start issued before it
-    /// has gone does nothing.
+    /// Stop the daemon and wait up to 90 s for every daemon process to exit.
+    /// A daemon finishing an LLM call can take a while, and a start issued
+    /// before it has gone would find it still running.
     func stopDaemon() -> String? {
-        let stop = runCommand(cli, ["stop"])
-        let deadline = Date().addingTimeInterval(90)
+        var ours = false
+        DispatchQueue.main.sync {
+            ours = self.daemon.running
+            self.daemon.terminate()
+        }
+        // A daemon started some other way is stopped through its pid file.
+        let stop = ours ? nil : runCommand(cli, ["stop"])
+        let deadline = Date().addingTimeInterval(stopTimeout)
         while Date() < deadline {
-            let left = runCommand("/usr/bin/pgrep", ["-f", "openchronicle start"])
-            if left.status != 0 { return nil }
+            if !anyDaemonProcess() { return nil }
             Thread.sleep(forTimeInterval: 1)
         }
-        return stop.status == 0
-            ? "The daemon is still running 90 seconds after it was asked to stop."
-            : "openchronicle stop failed: \(stop.stderr)"
+        if let stop, stop.status != 0 {
+            return "openchronicle stop failed: \(stop.stderr)"
+        }
+        return "The daemon is still running 90 seconds after it was asked to stop."
     }
 
     func perform(_ label: String, _ body: @escaping () -> String?) {
@@ -483,7 +703,7 @@ final class MenuController: NSObject, NSMenuDelegate {
     }
 
     @objc func start() {
-        perform("starting…") { self.startDaemon() }
+        perform("starting…") { self.startOnMain() }
     }
 
     @objc func stop() {
@@ -491,24 +711,11 @@ final class MenuController: NSObject, NSMenuDelegate {
     }
 
     @objc func restart() {
-        perform("restarting…") { self.stopDaemon() ?? self.startDaemon() }
+        perform("restarting…") { self.stopDaemon() ?? self.startOnMain() }
     }
 
     @objc func openLogs() {
         NSWorkspace.shared.open(URL(fileURLWithPath: "\(installRoot)/logs"))
-    }
-
-    @objc func toggleLogin() {
-        do {
-            if SMAppService.mainApp.status == .enabled {
-                try SMAppService.mainApp.unregister()
-            } else {
-                try SMAppService.mainApp.register()
-            }
-        } catch {
-            showError("Could not change Open at Login: \(error.localizedDescription)")
-        }
-        rebuildMenu()
     }
 
     @objc func quit() {
@@ -516,7 +723,25 @@ final class MenuController: NSObject, NSMenuDelegate {
     }
 }
 
+// MARK: - Entry point
+
+let arguments = Array(CommandLine.arguments.dropFirst())
+if arguments.first == "--notify" {
+    runNotify(Array(arguments.dropFirst()))
+}
+
+// One menu bar instance at a time. The lock is released when the process exits.
+let lockPath = "\(installRoot)/OpenChronicle.lock"
+// O_CLOEXEC keeps the daemon from inheriting the lock, which would block the
+// next launch if this app were killed while the daemon kept running.
+let lockFD = open(lockPath, O_CREAT | O_RDWR | O_CLOEXEC, 0o644)
+if lockFD < 0 || flock(lockFD, LOCK_EX | LOCK_NB) != 0 {
+    printError("OpenChronicle is already running")
+    exit(0)
+}
+
 let app = NSApplication.shared
+let controller = AppController()
+app.delegate = controller
 app.setActivationPolicy(.accessory)
-let controller = MenuController()
 app.run()

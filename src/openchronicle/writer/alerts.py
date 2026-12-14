@@ -18,10 +18,11 @@ key or a used-up gateway budget can go unnoticed for days.
 * The first success on the route after a notification shows a recovery
   notification and ends the streak.
 
-Notifications go through the OpenChronicle Alerts app in the data folder
-when it is installed (``resources/build-alerts-app.sh``), so they carry
-OpenChronicle's name and icon; otherwise, or when the app reports an
-error, they are sent with osascript and appear under Script Editor.
+Notifications go through OpenChronicle.app in the data folder when it is
+installed (``resources/build-openchronicle-agent.sh``), launched in its
+``--notify`` mode, so they carry OpenChronicle's name and icon; otherwise,
+or when the app reports an error, they are sent with osascript and appear
+under Script Editor.
 
 A notification never contains prompt or screen content. Streaks live in
 memory, so each process (the daemon, a CLI command, a backfill script)
@@ -84,17 +85,20 @@ def describe(exc: BaseException) -> str:
     return f"calls fail with {type(exc).__name__}"
 
 
-ALERTS_APP = "OpenChronicle Alerts.app"
+ALERTS_APP = "OpenChronicle.app"
 
 
 def _alerts_app() -> Path | None:
-    """The installed OpenChronicle Alerts app, if any (see resources/build-alerts-app.sh)."""
+    """The installed OpenChronicle.app, if any (see resources/build-openchronicle-agent.sh)."""
     app = paths.root() / ALERTS_APP
-    return app if (app / "Contents" / "MacOS" / "openchronicle-alerts").exists() else None
+    return app if (app / "Contents" / "MacOS" / "openchronicle-agent").exists() else None
 
 
 def _post_with_app(app: Path, title: str, message: str) -> bool:
-    """Post through the alerts app, so the banner carries OpenChronicle's name and icon.
+    """Post through OpenChronicle.app, so the banner carries OpenChronicle's name and icon.
+
+    ``open -n`` starts a separate, short-lived instance in ``--notify`` mode,
+    which leaves the running menu bar instance and its daemon alone.
 
     Waits for the app to finish and returns False if it reported an error,
     such as notifications not being allowed for OpenChronicle.
@@ -104,7 +108,7 @@ def _post_with_app(app: Path, title: str, message: str) -> bool:
     err = Path(err_name)
     try:
         proc = subprocess.run(
-            ["open", "-n", "-g", "-W", "-a", str(app), "--stderr", str(err), "--args", title, message],
+            ["open", "-n", "-g", "-W", "-a", str(app), "--stderr", str(err), "--args", "--notify", title, message],
             capture_output=True, timeout=45, check=False,
         )
         error = err.read_text(errors="replace").strip()
@@ -146,8 +150,8 @@ def _deliver(title: str, message: str) -> None:
 def _notify(title: str, message: str) -> None:
     """Show a macOS notification without blocking the caller.
 
-    Uses the OpenChronicle Alerts app when it is installed in the data
-    folder, and osascript when it is not or when it reports an error.
+    Uses OpenChronicle.app when it is installed in the data folder, and
+    osascript when it is not or when it reports an error.
     """
     threading.Thread(target=_deliver, args=(title, message), name="openchronicle-alert", daemon=True).start()
 

@@ -354,7 +354,7 @@ def test_describe(error: str, kind: str) -> None:
 # ─── delivery ───────────────────────────────────────────────────────────────
 
 def _install_fake_app(root) -> None:
-    exe = root / alerts.ALERTS_APP / "Contents" / "MacOS" / "openchronicle-alerts"
+    exe = root / alerts.ALERTS_APP / "Contents" / "MacOS" / "openchronicle-agent"
     exe.parent.mkdir(parents=True)
     exe.write_text("")
 
@@ -383,7 +383,7 @@ def test_delivery_uses_the_alerts_app_when_installed(deliver_env) -> None:
     alerts._deliver("OpenChronicle: Portkey unavailable", "msg")
     (cmd,) = runs
     assert cmd[:6] == ["open", "-n", "-g", "-W", "-a", str(root / alerts.ALERTS_APP)]
-    assert cmd[-3:] == ["--args", "Portkey unavailable", "msg"]
+    assert cmd[-4:] == ["--args", "--notify", "Portkey unavailable", "msg"]
 
 
 def test_delivery_falls_back_to_osascript_when_the_app_reports_an_error(deliver_env) -> None:

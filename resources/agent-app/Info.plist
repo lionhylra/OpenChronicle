@@ -3,26 +3,26 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleIdentifier</key>
-	<string>io.openchronicle.alerts</string>
+	<string>io.openchronicle.agent</string>
 	<key>CFBundleName</key>
 	<string>OpenChronicle</string>
 	<key>CFBundleDisplayName</key>
 	<string>OpenChronicle</string>
 	<key>CFBundleExecutable</key>
-	<string>openchronicle-alerts</string>
+	<string>openchronicle-agent</string>
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.0</string>
+	<string>2.0</string>
 	<key>CFBundleVersion</key>
-	<string>1</string>
+	<string>2</string>
 	<key>LSMinimumSystemVersion</key>
-	<string>12.0</string>
+	<string>13.0</string>
 	<key>LSUIElement</key>
 	<true/>
 	<key>NSHumanReadableCopyright</key>
-	<string>Posts OpenChronicle's failure and recovery notifications.</string>
+	<string>Runs the OpenChronicle daemon, shows its state in the menu bar, and posts its alerts.</string>
 </dict>
 </plist>
